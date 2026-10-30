@@ -25,13 +25,13 @@ Lightbucket is a free, local desktop app that closes the gap between **"what sho
 In one window it:
 
 - 🔭 **Searches NGC, IC, Messier, Caldwell, and Sharpless** from one box, with auto-complete on common names ("Orion Nebula" → M42 → NGC 1976) and a per-catalog filter to narrow suggestions to just the lists you care about
-- 🎯 **Frames the target on your sensor** with a draggable, rotatable FOV overlay on a live DSS image, in a dedicated Frame dialog — and your final framing carries through to the export, so if you nudge the frame off-centre or rotate it, NINA centres and rotates to match
-- 🗺️ **Opens an interactive sky map** centred on your target — a wide-field view with constellations, the Milky Way, and every deep-sky symbol labelled without overlap, plus a callout lens for crowded regions. Click any object for tonight's altitude curve and how it fits your rig, then drag and rotate your sensor frame on the map and send that framing straight to Tonight's Plan
-- 🧭 **Compares rigs on a target** on the Explore tab — overlay up to six colour-coded scope/camera/reducer sensor frames on one DSS image, with a legend showing each rig's FOV, image scale, and how big the target sits in the frame (its span across the frame and its share of the sensor area); apply a saved preset from your Rig Library in one click
+- 🎯 **Frames the target on your sensor** with a draggable, rotatable FOV overlay on a live DSS image, in a dedicated Frame dialog — zoom out past the downloaded picture, **⊡ Fit** the whole frame in view, or load a wider field in one click — and your final framing carries through to the export, so if you nudge the frame off-center or rotate it, NINA centers and rotates to match
+- 🗺️ **Opens an interactive sky map** centered on your target — a wide-field view with constellations, the Milky Way, and every deep-sky symbol labeled without overlap, plus a callout lens for crowded regions. Click any object for tonight's altitude curve and how it fits your rig, then drag and rotate your sensor frame on the map and send that framing straight to Tonight's Plan
+- 🧭 **Compares rigs on a target** on the Explore tab — overlay up to six color-coded scope/camera/reducer sensor frames on one DSS image, with a legend showing each rig's FOV, image scale, and how big the target sits in the frame (its span across the frame and its share of the sensor area); apply a saved preset from your Rig Library in one click
 - ⏱️ **Recommends a sub-exposure length** from your camera's read noise and your Bortle-class sky background — with read-noise vs sky-flux regime detection so you know *why*
 - 🌙 **Calculates tonight's imaging window** inside astronomical darkness (sun below −18°), with moonrise/moonset and per-target altitude
 - 📍 **Saves named location profiles** so dark-site travelers can switch between home and remote sites in a click — every twilight, moon, and altitude calculation follows the active site
-- 📊 **Schedules the night as a drag-to-reorder plan** — commit targets straight from a live "what's up tonight" grid, reorder them by dragging a card's grip handle, and see the whole night as one lane per rig — double-booked cameras are flagged, and one click packs every rig's night around each target's transit
+- 📊 **Schedules the night on the Night Strip** — commit targets straight from a live "what's up tonight" grid and see the whole night as one lane per rig: drag a block to move it, double-booked cameras are flagged, and one click packs every rig's night around each target's transit. Click a block to fine-tune its sub-exposures and hours in the Inspector
 - 🚀 **Exports a `.ninaTargetSet` file** you double-click into NINA's Sequencer — multi-rig plans split automatically into one file per telescope
 - 📄 **Exports a printable plan** as a plain-text summary or a self-contained HTML report that embeds each target's altitude chart and prints to PDF straight from your browser
 - 🧩 **Imports your NINA profile** — pulls in filter-wheel names (LRGB + narrowband, with a bandwidth prompt) and your configured telescope, showing a preview of exactly what will be added or updated before anything is saved, and never touches whichever filter you currently have selected
@@ -51,8 +51,8 @@ No account, no cloud, no subscription. Your data stays on your machine. Built as
       <p align="center"><sub><b>Explore</b> — search a target, pick your gear, and see the sensor frame drawn to scale on a live DSS image</sub></p>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/tonights-plan-cards.png" alt="Tonight's Plan tab showing the live browsing grid alongside the committed plan's drag-to-reorder cards">
-      <p align="center"><sub><b>Tonight's Plan</b> — browse what's up, frame or one-click add a target, then drag its card into order</sub></p>
+      <img src="docs/screenshots/tonights-plan-cards.png" alt="Tonight's Plan tab showing the live browsing grid alongside the committed plan">
+      <p align="center"><sub><b>Tonight's Plan</b> — browse what's up, then frame or one-click add a target to tonight's plan</sub></p>
     </td>
   </tr>
   <tr>
@@ -67,8 +67,8 @@ No account, no cloud, no subscription. Your data stays on your machine. Built as
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/explore-multirig.png" alt="Explore tab comparing three colour-coded sensor frames overlaid on one target, with per-rig legend cards">
-      <p align="center"><sub><b>Explore</b> — stack colour-coded sensor frames from different rigs on one target to pick the best equipment for it</sub></p>
+      <img src="docs/screenshots/explore-multirig.png" alt="Explore tab comparing three color-coded sensor frames overlaid on one target, with per-rig legend cards">
+      <p align="center"><sub><b>Explore</b> — stack color-coded sensor frames from different rigs on one target to pick the best equipment for it</sub></p>
     </td>
     <td width="50%">
       <img src="docs/screenshots/html-export.png" alt="Exported HTML plan report showing per-target details with an embedded altitude chart">
@@ -102,7 +102,7 @@ If it's useful to you too, [grab the latest release](https://github.com/Lightbuc
 
 **Requirements:** macOS 11 (Big Sur) or later. Apple Silicon only (Apple Intel support coming in a future release).
 
-1. Download **`LightbucketAstroPlanner-2.2.0.dmg`** from the release page.
+1. Download **`LightbucketAstroPlanner-2.3.0.dmg`** from the release page.
 2. Open the DMG and drag **Lightbucket Astro Planner** into your
    **Applications** folder.
 3. The first time you launch it:
@@ -121,7 +121,7 @@ If it's useful to you too, [grab the latest release](https://github.com/Lightbuc
 
 **Requirements:** Windows 10 (1909 or later) or Windows 11, 64-bit.
 
-1. Download **`LightbucketAstroPlanner-2.2.0-setup.exe`** from the
+1. Download **`LightbucketAstroPlanner-2.3.0-setup.exe`** from the
    release page.
 2. Run the installer. If **Windows Defender SmartScreen** appears:
    - Click **More info**.
@@ -261,9 +261,11 @@ search a target there to compare it across your gear — or switch straight to
 
 The app opens on **Explore**, and a compact icon sidebar switches between
 four workspaces: **Explore**, **Tonight's Plan**, **Equip**, and
-**Settings**. A header strip stays visible across all of them, showing
-tonight's twilight window, the moon, a single **Bortle-class** control, and
-the active equipment "rig" chip.
+**Settings**. A slim header line stays visible across all of them: your site
+and a single **Bortle-class** control, the planning date (◀ ▶, **↩ Today**),
+tonight's Dusk/Dawn (hover for civil and nautical times), the Moon (hover for
+its age and an imaging hint), **Night Mode**, and a **⋯** menu with **Open Data
+Folder** and **Clear Outside**.
 
 ### 🧭 Explore
 
@@ -280,9 +282,9 @@ is switched off, and your choice is remembered between sessions.
 Below the search box, the **Rig Builder** lets you pick a scope, camera, and
 (optionally) a reducer and filter, then press **⊕ Analyze**. The rig's
 sensor frame is drawn to true angular scale over a DSS image of the target,
-centred at position angle 0°. Press Analyze again with different equipment
-and each combination stacks up as another colour-coded frame (solid, dashed,
-and dotted outlines double as a colour-blind-safe distinguisher), up to six
+centered at position angle 0°. Press Analyze again with different equipment
+and each combination stacks up as another color-coded frame (solid, dashed,
+and dotted outlines double as a color-blind-safe distinguisher), up to six
 rigs side by side. If you've saved a preset in the Rig Library, **Add saved
 rig…** applies and analyzes it in a single click.
 
@@ -293,7 +295,7 @@ question:
 
 - **Span** — the target's long axis as a percentage of the frame's short
   side. It answers "how big is it in my frame?" and works at any rotation.
-  The tile's edge bar matches that rig's frame colour on the image.
+  The tile's edge bar matches that rig's frame color on the image.
 - **Area** — the catalog ellipse's area as a share of the whole sensor.
   This always reads much lower than span (a target spanning 30% of the
   frame covers only about 7% of its area).
@@ -311,12 +313,22 @@ small for the target shows a single red tile with its span (e.g. *412% ·
 too big*). The same span and area figures appear in the rig's report on the
 right, which also lists the target size. Hover a card to highlight its frame
 and dim the others; use the 👁 toggle to hide a frame without losing its
-colour, ✕ to remove it, or **✕ clear all** to start over.
+color, ✕ to remove it, or **✕ clear all** to start over.
 
 Grab any frame's corner handle to turn every frame together (hold **Shift**
 to snap to 15°); drag anywhere else to pan. Under the image, the same
 **rotator tape** as the Frame dialog turns them too; its **Match** chip uses the selected rig's sensor shape to line
 the long side up with the target's long axis.
+
+The zoom pill in the image's top-right corner zooms from **0.25×** to 16×
+(the scroll wheel works too). Below 1× the picture shrinks onto a dark
+margin, a dashed line marks the downloaded image's edge, and the span line
+adds the visible field (*view 10.9°*). **⊡** under the zoom readout fits
+every visible frame on screen. Zooming keeps the frames on the same stars.
+When a frame runs off screen, a pill next to the zoom pill offers the next
+step: **⊡ Fit to frames** while it's still on the picture, or **⤢ Load N°
+field** once it's past the edge — that downloads a wider image in the
+background and zooms out to show all of it, frames unmoved on the sky.
 
 The image is fetched at whatever span your largest analyzed FOV needs — there's
 no fixed size cap, so a wide-FOV rig frames correctly instead of clipping at
@@ -334,10 +346,10 @@ dialog does the same, and its frame still rotates and pans without an image.
 
 #### 🗺️ Sky map
 
-**Show Sky Map** opens a wide-field, interactive map centred on the target
+**Show Sky Map** opens a wide-field, interactive map centered on the target
 you've loaded in Explore, with the active rig's sensor frame drawn on it at
 true size and position angle. Analyze a target first — the button needs
-coordinates to centre on.
+coordinates to center on.
 
 The map opens with the rig card you have selected in Explore, and that rig
 becomes Tonight's Plan's active equipment too (a short toast tells you), so a
@@ -354,7 +366,7 @@ names never overlap at any zoom; the **Labels** HUD (top-right) sets the
 density (**Sparse** / **Balanced** / **Dense**) and turns star names (★) and
 deep-sky labels (**DSO**) on or off. Bright stars get proper names when zoomed
 out, Bayer/Flamsteed designations as you zoom in. Sharpless, LBN and other
-nebulae with no catalogued magnitude are drawn too — along with supernova
+nebulae with no cataloged magnitude are drawn too — along with supernova
 remnants — so H II regions and big emission clouds actually show up.
 Your Layers, deep-sky group, label and magnitude settings (and **Hide
 planned**) are remembered, so the map opens the way you left it.
@@ -366,11 +378,11 @@ place, **Esc** to release, **L** to switch it on or off.
 
 **Object cards.** Click any object (or a row in a pinned lens) for its card:
 tonight's altitude curve with dusk, dawn, your best window and peak; a moon
-chip (separation and illumination, colour-coded by impact); a fit chip that
+chip (separation and illumination, color-coded by impact); a fit chip that
 tells you whether it **fits one frame**, is **small in frame**, or **needs a
 ~N×M mosaic** on the current rig; and whether it's in the app's catalog or
 would be added as a custom target. **⌖ Frame here** moves your sensor frame
-onto it; **＋ Tonight** adds it to Tonight's Plan centred at PA 0° with the
+onto it; **＋ Tonight** adds it to Tonight's Plan centered at PA 0° with the
 current rig — or shows **✓ In Tonight** if it's already planned on this rig.
 Right-click anywhere for a menu: open an object's card, frame an object,
 **Frame this spot** (an empty patch of sky), or pin/release the lens.
@@ -382,27 +394,27 @@ edge to rotate it (hold **Shift** to snap to 15°), or type a position angle —
 whether the frame is **on target**, offset from an object (e.g. *⌁ NGC 7000 ·
 offset 12′*), or a **custom field**, which is named from its coordinates
 (*Field J2058+4420*) — rename it in the name box if you like. **↺** snaps back
-to the launched target and angle. The frame is drawn in its rig's colour (the
-same colour as that rig's plan cards and timeline bars) with the rig's name
+to the launched target and angle. The frame is drawn in its rig's color (the
+same color as that rig's lane and blocks on the Night Strip) with the rig's name
 tagged on its corner. Click the **rig chip** at the left of the bar to switch
-rigs: the frame resizes in place, keeping its centre, angle and name, and
+rigs: the frame resizes in place, keeping its center, angle and name, and
 Tonight's Plan switches to that rig too. An unsaved setup is listed at the top
 with **☆ Save as rig…**. **Send framing → Tonight** adds the framing
 to Tonight's Plan with the rig shown on the bar, exactly like the Frame
-dialog's Confirm: centre and PA go straight through to the NINA export, and
+dialog's Confirm: center and PA go straight through to the NINA export, and
 re-sending a target that's already planned updates its framing (with an
 **Add anyway** option when it would otherwise be a duplicate).
 
 A framing sent from the map behaves like any other plan entry back in the
 app: it's pinned under **Recently touched** in Tonight's Plan's browsing grid
 (a custom field gets a **FLD** type chip), opening **🖼 Frame** on it shows the
-centre and rotation you set on the map, and its DSS preview is fetched by
+center and rotation you set on the map, and its DSS preview is fetched by
 coordinates, so even a custom field gets a real sky image.
 
-**Your plan on the map.** Targets already in Tonight's Plan are labelled with
+**Your plan on the map.** Targets already in Tonight's Plan are labeled with
 a green **✓**, and every planned framing — on any rig — is drawn as a dashed
-outline at that rig's true size, in its colour, tagged *✓ planned · rig name*,
-so you can see what's covered and frame neighbours around it. **◌ Hide
+outline at that rig's true size, in its color, tagged *✓ planned · rig name*,
+so you can see what's covered and frame neighbors around it. **◌ Hide
 planned** on the bar clears those outlines when you want a clean view. The
 markers refresh every few seconds while the map is open.
 
@@ -429,9 +441,10 @@ framing straight from the sky map.
 
 ### 🌙 Tonight's Plan
 
-This is where a night actually gets built: a live browsing grid on the left,
-your committed plan on the right, and a collapsible schedule timeline across
-the bottom.
+This is where a night actually gets built. Across the top, the **Night
+Strip** shows the plan as one lane per rig, with the **Plan dock** along its
+bottom edge; below it, the live browsing grid on the left and the
+**Inspector** for the selected target on the right.
 
 **The browsing grid** shows what's visible tonight by default; the 🌙
 **Tonight** / 🔭 **All** toggle drops the altitude gate so you can browse — or
@@ -439,13 +452,13 @@ search for — any catalog object regardless of whether it clears the horizon
 right now. Its own search box works the same way as Explore's, and
 submitting it (or picking a suggestion) jumps straight into framing that
 target, whether or not it's in the visible-tonight list. Each card shows a
-colour-coded object-type chip, a small altitude sparkline, a moon-condition
+color-coded object-type chip, a small altitude sparkline, a moon-condition
 icon, a capped "peak ##° · HH:MM–HH:MM" readout, and a **visibility pill**
 ("up now" / "rises HH:MM" / "—").
 
 Two icons on each card handle adding it to your plan. **🖼 Frame** opens the
 **Frame dialog** — an altitude/moon chart above a draggable, rotatable
-sensor-frame preview on a live DSS image. Drag to pan the frame off-centre,
+sensor-frame preview on a live DSS image. Drag to pan the frame off-center,
 grab a corner to rotate it, or use the **rotator tape** under the image: drag
 it (hold **Shift** for fine steps), scroll it, use the arrow keys, or type an
 angle. The tape reads the position angle in NINA's own convention
@@ -454,13 +467,21 @@ framing assistant. An amber mark on the tape shows the angle that lines your
 sensor's long side up with the target's long axis (from the catalog), and the
 **Match** chip jumps straight to it (for a round target, or one the catalog
 gives no angle for, a note says so instead); **0°**, **90°** and **Flip 180°** are one
-click too. The caption under
-the image reads, e.g., *M52 ✅ fits · 23% span · PA 0.0° · img 1.2°*, and
+click too. **−** / **+** (or the scroll wheel) zoom from **0.25×** to 16×,
+keeping a dragged frame on the same stars; below 1× the picture sits on a dark
+margin with its edge marked. **⊡ Fit** zooms so the whole frame is in view,
+however it's rotated or dragged. When the frame runs off screen, a pill in the
+image's corner offers **⊡ Fit to frame**, or — once the frame or the view is
+past the downloaded picture — **⤢ Load N° field**, which fetches a wider
+image in the background and zooms out to show all of it. The caption under
+the image reads, e.g., *M52 ✅ fits · 23% span · PA 0.0° · img 1.2°* (plus
+*view N°* when zoomed out), and
 hovering the altitude chart shows a crosshair with the time and altitude
 under the cursor (plus moonrise/moonset when you're over those markers).
 **Confirm Framing**
 (relabeled **Update Framing** if the target's already in your plan under this
-exact rig and filter) commits that exact centre and rotation to the export.
+exact rig — scope, camera and reducer — and filter) commits that exact center
+and rotation to the export.
 **＋ Add to Tonight** skips the dialog entirely, adding the target
 immediately at its catalog coordinates with no rotation — useful when you
 don't need to fine-tune the framing.
@@ -469,16 +490,14 @@ The equipment **rig chip** in the toolbar opens a slide-in **Equipment
 drawer** — scope, reducer, camera, and filter dropdowns, plus a **Manage
 Rigs** button — so you can swap gear without leaving the tab. Whatever's
 selected there is what the next **Frame** or **Add to Tonight** action uses.
+The reducer counts as part of the rig: switch from 0.80× to 0.75× and a target
+planned at 0.80× shows **＋** again (not ✓). Adding it then *moves* its plan
+entry to the new reducer — same place, hours, start time and framing, with the
+sub-exposures recalculated — since a scope and camera shoot through one
+reducer at a time; **Undo** puts it back.
 
-**The plan itself** is a rail of cards on the right, each with a rig-coloured
-accent bar, target name and filter badge, an equipment line, and a two-row
-metrics grid (window / start / sub-exposure / allocated hours / sub count /
-total integration). Drag a card's **⠿ grip handle** to reorder it — the
-existing ↑ / ↓ / ★ **Order by Transit** controls are all still there too — or
-click 🗑 to remove it.
-
-At the bottom, a collapsible **Schedule Timeline** shows the night as **one
-lane per rig** (scope + camera). Each target is a block on its rig's lane —
+**The Night Strip** (collapsible) shows the night as **one lane per rig**
+(scope + camera). Each target is a block on its rig's lane —
 all its filters together. An amber **▼ cap** on a block marks its target's
 peak (transit, highest in the sky), and the block's time line reads *peak
 22:42*; a hollow cap in the same row shows a peak that falls outside the
@@ -489,7 +508,34 @@ with a red outline and a hatched strip under the clash, and the lane's pill
 reads *4 targets overlap* (or *runs past window*, or *OK · 1.1h free*). Above the
 lanes, a sky band shows astronomical dark, when the Moon is up, and the
 moon-free stretch. Drag a block to change its start; it stays inside that
-target's window.
+target's window. Click a block to open it in the Inspector.
+
+**The Inspector** shows the selected target and its rig, a **sky strip** — a
+DSS cutout with that block's sensor frame at its saved angle and the target's
+outline at its catalog angle (a drawn view when you're offline, red in night
+mode) — then a readout (PA, span, image scale, field), the booked time, window
+and peak, and the **acquisition table**: one row per filter. Type a new
+**Sub (s)** or **Hours** and **Subs** and **Integ** follow straight away (subs =
+hours ÷ sub-exposure, rounded down), and the target's total integration
+shows on the ACQUISITION line. When the value you just typed differs from the
+other filters in the set, the button row asks *1.50 h on the other 2?* —
+**Match** copies it (each filter keeps its own sub-exposure when you match
+hours, and its own hours when you match sub-exposures), ✕ leaves them. In a
+set that mixes LRGB and narrowband filters, the offer stays within the type
+you edited (*… on the other 2 narrowband?*).
+Edits show as **● unsaved** until you press **Update plan** (or Enter); Esc
+discards them, and **Undo** reverses an update. **⌖ Frame** makes the
+block's rig the active one and opens the Frame dialog (**Update Framing**);
+**🗑 Remove** takes the target off tonight's plan — **Undo** puts it back.
+A long filter list scrolls (the column headings stay put, and Tab brings the
+next row into view), so the sky strip always stays on screen.
+
+Switch the rig chips to a different scope, camera or reducer and the
+Inspector clears to **⚙ Rig changed**, listing **On this rig tonight** — every
+block already on the new rig with its booked time, one click each to inspect
+— plus a hint when a target sits on the same scope and camera at another
+reducer. ⌖ Frame and a filter-set-only change don't clear it, and unsaved
+edits wait for **Update plan** or Esc first.
 
 **Auto-schedule all rigs** packs each lane for you: targets are taken in the
 **Order by** choice (*Transit*, *Sets first* or *Plan order*), each goes in
@@ -497,20 +543,25 @@ the earliest free time inside its own window, and if there's slack every
 block slides toward its transit. You see a preview first, with dashed blocks
 at the new times, then **Apply** or **Cancel**. Anything that won't fit is
 listed in a **Won't fit** tray: **Shorten** it to the free time left in its
-window, or **Remove** it from tonight (the row turns into a calm ✓ with a **Change** button). A row you leave alone stays where it was when you Apply; **Cancel** drops the whole preview. After an Apply or a drag, the plan cards re-sort by start time (each target's
-filters stay together) so the list reads in the order you'll shoot. **Undo** reverses
+window, or **Remove** it from tonight (the row turns into a calm ✓ with a **Change** button). A row you leave alone stays where it was when you Apply; **Cancel** drops the whole preview. After an Apply or a drag, the plan re-sorts by start time (each target's
+filters stay together), so the Report and the NINA export run in the order you'll shoot. **Undo** reverses
 an Apply or a drag, order included; it won't undo past a later change to the plan (a target
 added, removed or edited), so it can't lose your work.
 
-- **Export Session** — saves the night's plan as a readable report. Pick the
+**The Plan dock** along the bottom of the Night Strip shows the plan's totals
+(allocated hours, integration, subs) and holds every plan action: **💾 Save**
+(Ctrl+S, ⌘S on Mac) and **📂 Load** (Ctrl+O / ⌘O) session files, **📄 Report**,
+**🔭 Send to NINA**, and **✕ Clear**.
+
+- **Report** — saves the night's plan as a readable report. Pick the
   format in the Save dialog's file-type list: a plain-text summary you can
   paste into a notes app, or a self-contained HTML page that embeds each
   target's altitude chart and prints straight to PDF from any browser
   (**Print → Save as PDF**).
-- **Export to NINA** — writes a `.ninaTargetSet` file you can open directly
+- **Send to NINA** — writes a `.ninaTargetSet` file you can open directly
   in NINA's Sequencer. If your plan spans multiple telescopes, the app
   detects this and writes one file per scope into a folder you choose. Each
-  target carries J2000 coordinates — the framed centre if you moved the FOV
+  target carries J2000 coordinates — the framed center if you moved the FOV
   box, otherwise the catalog position — the FOV rotation as NINA's position
   angle, and your filter names (LRGB, narrowband, and mono luminance) so
   sequences drop in already framed and matched to your filter wheel.
@@ -641,7 +692,7 @@ New in 1.1.1, nothing needs migrating either:
   nothing changes until you add more sites. Save extra dark-site profiles from
   **Settings → Observer Location**.
 - **FOV framing now reaches NINA.** Panning or rotating the framing box on the
-  Planner is carried into the `.ninaTargetSet` as the target centre and
+  Planner is carried into the `.ninaTargetSet` as the target center and
   position angle (J2000) — no setup required.
 - **Mono filters export correctly.** Filter names for mono LRGB/narrowband
   sequences now match NINA's target-set format, so they slot straight into the
@@ -703,7 +754,7 @@ New in 2.0.0:
 - **A dedicated Frame dialog replaces inline framing.** Opening 🖼 on any
   target pops up its altitude/moon chart above a drag-and-rotate FOV
   preview, with **Confirm Framing** (or **Update Framing**, if it's already
-  in your plan under this exact rig). Confirming commits the framed centre
+  in your plan under this exact rig). Confirming commits the framed center
   and rotation straight to the plan.
 - **An Equipment drawer slides in from the toolbar's rig chip** on Tonight's
   Plan — swap scope, reducer, camera, or filter without losing your place,
@@ -753,7 +804,7 @@ New in 2.0.0:
   the app now opens straight on the Equip tab instead of Explore, so
   there's nothing to search or compare against yet.
 - **Re-adding a target under a different rig is tracked correctly.**
-  Tonight's Plan now recognises "already added" per target *and*
+  Tonight's Plan now recognizes "already added" per target *and*
   scope/camera/filter combination, not just by target — so a card correctly
   shows ＋ again if you want to add the same object under a second setup.
 - **Tonight's Plan's action toolbar no longer shrinks when the plan is
@@ -767,7 +818,7 @@ New in 2.0.0:
 - **Framing now survives a session reload properly.** The saved pan and
   rotation were always written correctly to the session file and to NINA
   exports — but re-opening the Frame dialog on an already-framed target
-  right after loading a session used to show the preview reset to centred
+  right after loading a session used to show the preview reset to centered
   and unrotated instead of your saved framing, and clicking **Update
   Framing** from that view would have overwritten the good saved data with
   the reset values. Reopening Frame now restores the saved pan and rotation
@@ -791,23 +842,23 @@ New in 2.1.0, nothing needs migrating:
 - **Night mode dims the sky images.** The DSS pictures in Explore and the
   Frame dialog turn dim red in night mode instead of staying full brightness.
 - **Fixes:** the browsing grid on Tonight's Plan no longer reverts to day
-  colours when you switch back to that tab in night mode; a high-peaking
+  colors when you switch back to that tab in night mode; a high-peaking
   target's "▲ peak @ time" label no longer collides with the chart title;
   objects whose catalog lists only one dimension (like M52) no longer draw as
   a flat line in the offline framing preview.
 - **The sky map became a planning tool, not just a viewer.** Click any
   object for a card with tonight's altitude curve, moon and rig-fit chips,
   and one-click **＋ Tonight**; drag and rotate your sensor frame on the map
-  and **Send framing → Tonight** to add it (centre and PA carry through to
+  and **Send framing → Tonight** to add it (center and PA carry through to
   NINA); planned targets show a ✓ and a ghost of their framing. A **callout
   lens** reads crowded regions, all labels are now collision-free with a
   **Sparse / Balanced / Dense** setting, the Layers panel can show or hide
   each deep-sky group with live counts, and Sharpless / LBN nebulae with no
-  catalogued magnitude — about 900 of the bright-nebula catalog, plus the
+  cataloged magnitude — about 900 of the bright-nebula catalog, plus the
   supernova remnants, which were silently skipped before — are finally drawn.
   See [Sky map](#sky-map).
 - **Framings from the sky map carry through.** They're pinned in Tonight's
-  Plan's grid, reopen in the Frame dialog with the map's centre and
+  Plan's grid, reopen in the Frame dialog with the map's center and
   rotation, and custom fields get a proper DSS preview.
 - **The sky map opens reliably on Windows.** It no longer comes up with no
   stars or deep-sky objects on the first open: Windows was refusing some of
@@ -818,10 +869,10 @@ New in 2.1.0, nothing needs migrating:
   still off.
 - **The sky map knows which rig you're framing with.** It opens with the rig
   card selected in Explore and makes it Tonight's Plan's equipment; the frame
-  is drawn in the rig's colour with its name on it; the bar's rig chip
+  is drawn in the rig's color with its name on it; the bar's rig chip
   switches rigs in place; and planned framings from every rig are drawn at
-  their own size and labelled, with a **Hide planned** toggle. Previously a
-  framing planned on one rig showed as an unlabelled outline that looked like
+  their own size and labeled, with a **Hide planned** toggle. Previously a
+  framing planned on one rig showed as an unlabeled outline that looked like
   the live frame after switching rigs.
 - **The sky map remembers your settings.** Layers, deep-sky groups, label
   density and toggles, the magnitude slider and Hide planned now stick
@@ -844,7 +895,7 @@ anything):
   or pressing Rescan. The browsing grid's rows build about 5× faster.
 - **Cleaner catalog.** About 660 duplicate or non-existent catalog entries
   are gone. A duplicate name now finds the real object (searching NGC 2244
-  opens NGC 2239's entry instead of an empty "Other"). Catalogued stars show
+  opens NGC 2239's entry instead of an empty "Other"). Cataloged stars show
   as STAR and stellar associations as AST instead of "Other". Messier numbers
   come from the catalog itself, so they're there even if the extra
   cross-reference site was down when you downloaded it. No re-download is
@@ -868,7 +919,7 @@ anything):
   silently replaced with empty equipment.
 - **More fixes:** the Gantt no longer shrinks a plan's hours when its bar runs
   past the window (the overflow is drawn and flagged instead) and shows every
-  rig, not just the first 8; cancelling "save first" when loading a session
+  rig, not just the first 8; canceling "save first" when loading a session
   keeps your plan; a damaged session file can't half-load; renaming a Filter
   Set, camera or telescope updates the rigs and plan rows that use it;
   equipment needs a name and sensible values; a filter change during a scan
@@ -883,10 +934,10 @@ anything):
   server could have posed as the update check. The catalog and sky images
   still download on networks that block the check; the update check never
   skips it.
-- **One colour per filter and per object type.** The Filter Library's
-  member list now uses the same filter colours as the plan cards (Ha is
+- **One color per filter and per object type.** The Filter Library's
+  member list now uses the same filter colors as the plan cards (Ha is
   violet in both), and the search suggestions use the same object-type
-  colours as the grid's type chips.
+  colors as the grid's type chips.
 
 New in 2.2.0, nothing needs migrating — your equipment, sessions and plans
 carry over as they are:
@@ -918,6 +969,36 @@ carry over as they are:
 - **Framing works offline.** Without internet, the Frame dialog's frame
   still turns, pans and zooms, and both tabs draw the target at its
   catalog angle instead of always level, in night mode too.
+
+New in 2.3.0, nothing needs migrating — your equipment, sessions and plans
+carry over as they are:
+
+- **Night Strip layout for Tonight's Plan.** The Rig Lanes move to the top of
+  the tab, with a **Plan dock** for totals, Save, Load, Report, Send to NINA
+  and Clear (Ctrl/⌘ S and O). The plan card list is replaced by the
+  **Inspector**: click a block to see its sky strip and framing, type new
+  sub-exposures and hours (subs follow, with an offer to match the other
+  filters of the same type), frame it, or remove it. Switching to another
+  rig clears it and lists what's already planned on the new rig.
+  The ↑ / ↓ and ★ Order by Transit buttons are gone — the lanes and
+  **Auto-schedule → Order by Transit** do that job.
+- **Slimmer header.** Everything it showed is still there on one line;
+  Open Data Folder and Clear Outside are in the **⋯** menu, which now
+  follows night mode and stays open on macOS.
+- **Zoom out, Fit and wider fields** in the Frame dialog and Explore: zoom
+  down to 0.25× with the image edge marked, **⊡ Fit** the whole frame in
+  view, and **⤢ Load N° field** when a frame runs past the picture. Zooming
+  now keeps a dragged frame on the same stars (before, it could slide, and
+  Update Framing then saved a slightly different center — re-frame any
+  target where that matters).
+- **The reducer is part of the rig.** After switching reducers, a target
+  planned at the old one shows ＋, and adding it moves the plan entry to the
+  new reducer.
+- **Fixes:** ⌖ Frame in the Inspector selects the block's saved rig instead
+  of "Custom…" (color-camera rigs, and reducers like 0.75×); "Session loaded
+  with N targets" counts targets, not filter rows; a sky-map label no longer
+  borrows another object's common name; and the app uses US spelling
+  throughout.
 
 ---
 

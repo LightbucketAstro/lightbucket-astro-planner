@@ -57,7 +57,7 @@ from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
 from PIL import Image, ImageTk
 
-__version__ = "2.2.0"
+__version__ = "2.3.0"
 
 # ── Update checking (GitHub Releases) ──────────────────────────────────────
 # The app is distributed solely through GitHub Releases, so the public,
@@ -328,13 +328,14 @@ class ToolTip:
         self.widget  = widget
         self.text    = text
         self._win    = None
+        self.suppress = None     # optional callable: True → don't show right now
         widget.bind("<Enter>",  self._show, add="+")
         widget.bind("<Leave>",  self._hide, add="+")
         widget.bind("<Destroy>", self._hide, add="+")
 
     def _show(self, event=None):
         """Show the tooltip window anchored below the widget."""
-        if self._win:
+        if self._win or (self.suppress and self.suppress()):
             return
         x = self.widget.winfo_rootx() + 20
         y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
@@ -438,7 +439,7 @@ def auto_schedule(blocks, order="transit"):
     in the chosen order — transit time, earliest window end ("sets first")
     or plan order — and each goes in the earliest free slot inside its own
     window. If everything fitted, each block then slides toward its transit
-    as far as its window and neighbours allow (only when nothing is left
+    as far as its window and neighbors allow (only when nothing is left
     over, so the free time isn't fragmented).
 
     Returns (placed {key: start}, wont_fit [{key, need, free, at}]) where
@@ -461,8 +462,8 @@ def auto_schedule(blocks, order="transit"):
         busy.append((slot, slot + b["dur"]))
     by_key = {b["key"]: b for b in blocks}
     if not wont:
-        # Sweep back and forth: a block hemmed in by its neighbour can move
-        # once that neighbour has, so repeat until nothing shifts.
+        # Sweep back and forth: a block hemmed in by its neighbor can move
+        # once that neighbor has, so repeat until nothing shifts.
         seq = sorted(placed, key=placed.get)
         for sweep in range(12):
             moved = False
@@ -698,20 +699,20 @@ class PaTape(tk.Frame):
 # ═══════════════════════════════════════════════════════════════════════
 # THEME PALETTE
 # ═══════════════════════════════════════════════════════════════════════
-# Centralising every colour literal here makes palette tweaks a one-line
+# Centralizing every color literal here makes palette tweaks a one-line
 # change.  DAY_* values match the dark-navy startup theme; NIGHT_* values
-# are the red preserve-dark-adaptation overlay.  ACCENT_* colours are
+# are the red preserve-dark-adaptation overlay.  ACCENT_* colors are
 # shared across both themes (they're only used in backgrounds/borders
 # that night-mode overrides anyway).
 #
-# Any new UI code should pull its colours from here rather than hard-code
+# Any new UI code should pull its colors from here rather than hard-code
 # hex strings inline.
 
 # Tooltip palette (ToolTip).
 DAY_TAB_BG        = "#1e2d3e"   # tab/header dark navy
 DAY_FG            = "#ffffff"   # primary foreground text
 
-# Filter colour map — (background, foreground) per filter name. The one
+# Filter color map — (background, foreground) per filter name. The one
 # palette for filters everywhere: plan-card badges and the Filter Library's
 # member rows. Look names up with filter_colors(), which also handles case,
 # bandwidth suffixes ("Ha 7nm") and long names ("Hydrogen Red").
@@ -753,13 +754,13 @@ _FILTER_COLOR_NARROWBAND = ("#3a2040", "#ce93d8")
 
 
 def filter_colors(name, ftype=None):
-    """Return the (background, foreground) colour pair for a filter name,
+    """Return the (background, foreground) color pair for a filter name,
     or (None, None) for an empty/placeholder name.
 
     Exact and case-insensitive matches come first, then a narrowband
-    keyword inside a longer name ("Ha 7nm"), then colour words, then a
+    keyword inside a longer name ("Ha 7nm"), then color words, then a
     generic tint — narrowband-violet when ``ftype == "narrowband"``,
-    otherwise grey."""
+    otherwise gray."""
     if not name or name == "—":
         return None, None
     hit = FILTER_BADGE_COLORS.get(name) or _FILTER_COLORS_LOWER.get(name.strip().lower())
@@ -1249,7 +1250,7 @@ def _night_memo(kind, lat_deg, lon_deg, extra, build):
 
 def _night_grid(lat_deg, lon_deg):
     """Tonight's 30-hour, 5-minute step grid from local noon (361 steps)
-    with each step's sun altitude, memoised per night and site."""
+    with each step's sun altitude, memoized per night and site."""
     def _build():
         jd0 = _jd_local_noon()
         jds = [jd0 + i * (5.0 / 1440.0) for i in range(361)]
@@ -1260,7 +1261,7 @@ def _night_grid(lat_deg, lon_deg):
 
 
 def _sun_crossings(lat_deg, lon_deg, altitude_deg):
-    """Memoised wrapper — see _sun_crossings_uncached."""
+    """Memoized wrapper — see _sun_crossings_uncached."""
     return _night_memo("sun", lat_deg, lon_deg, altitude_deg,
                        lambda: _sun_crossings_uncached(lat_deg, lon_deg, altitude_deg))
 
@@ -1425,7 +1426,7 @@ def _recommended_sub_exposure(camera, f_ratio, rf, bortle_data):
     """Recommended sub-exposure for a camera at an effective focal ratio.
 
     ``rf`` is the filter's sky-background reduction factor (1.0 for a
-    colour camera or Mono Lum — see AstroApp._rf_for_filter_mode) and
+    color camera or Mono Lum — see AstroApp._rf_for_filter_mode) and
     ``bortle_data`` a BORTLE_FACTORS entry. Returns
     ``(exp_s, sky_flux, read_noise)``: exposure = C_VALUE × RN² / sky flux,
     the classic "swamp the read noise" rule.
@@ -1483,19 +1484,90 @@ def _dss_fetch_plan(survey_size_deg):
     return fast_lane, slow_lane
 
 
+ZOOM_MIN, ZOOM_MAX = 0.25, 16.0     # sky-preview zoom range (Frame dialog, Explore)
+
+
+def _clamp_zoom(z):
+    """Clamp a sky-preview zoom to ZOOM_MIN–ZOOM_MAX."""
+    return max(ZOOM_MIN, min(ZOOM_MAX, z))
+
+
+def _zoom_text(z):
+    """Zoom readout: two decimals below 1× (0.64×), one above (2.4×)."""
+    return f"{z:.2f}×" if z < 0.995 else f"{z:.1f}×"
+
+
+def _zoom_compose(src, zoom, w, h, backdrop=(6, 9, 15)):
+    """The picture a w×h sky preview shows at ``zoom``.
+
+    zoom ≥ 1: center-crop 1/zoom of the image and resize it to fill.
+    zoom < 1: the whole image, shrunk by ``zoom`` and centered on a dark
+    backdrop. Returns (image, (x0, y0, x1, y1)) — the image's own edge in
+    preview pixels (the whole preview when zoom ≥ 1)."""
+    if zoom >= 1.0:
+        if zoom > 1.0:
+            ow, oh = src.size
+            cw_, ch_ = ow / zoom, oh / zoom
+            l, t = (ow - cw_) / 2, (oh - ch_) / 2
+            src = src.crop((l, t, l + cw_, t + ch_))
+        return src.resize((w, h), Image.Resampling.LANCZOS), (0, 0, w, h)
+    iw, ih = max(1, round(w * zoom)), max(1, round(h * zoom))
+    x0, y0 = (w - iw) // 2, (h - ih) // 2
+    out = Image.new("RGB", (w, h), backdrop)
+    out.paste(src.convert("RGB").resize((iw, ih), Image.Resampling.LANCZOS), (x0, y0))
+    return out, (x0, y0, x0 + iw, y0 + ih)
+
+
+def _zoom_compose_box(zoom, w, h):
+    """Where _zoom_compose puts the image's edge, without composing it."""
+    if zoom >= 1.0:
+        return (0, 0, w, h)
+    iw, ih = max(1, round(w * zoom)), max(1, round(h * zoom))
+    x0, y0 = (w - iw) // 2, (h - ih) // 2
+    return (x0, y0, x0 + iw, y0 + ih)
+
+
+def _fit_zoom(points, cx, cy, zoom, half_w, half_h, margin=16):
+    """Zoom that just fits ``points`` (preview pixels at the current
+    ``zoom``, measured from the zoom center cx, cy) inside the preview with
+    ``margin`` px to spare. Everything — frame size and pan — scales with
+    zoom about that center, so one ratio does it."""
+    ex = max([abs(x - cx) for x, _ in points] + [1e-6])
+    ey = max([abs(y - cy) for _, y in points] + [1e-6])
+    k = min((half_w - margin) / ex, (half_h - margin) / ey)
+    return _clamp_zoom(zoom * k)
+
+
+def _points_off_view(points, w, h, slack=2):
+    """True when any point (preview pixels) lies outside the w×h view."""
+    return any(x < -slack or x > w + slack or y < -slack or y > h + slack
+               for x, y in points)
+
+
+def _widen_span(points, cx, cy, half_view_px, ppd):
+    """Sky span (deg, square) an image needs to just cover the current view
+    and every point (preview pixels from center cx, cy)."""
+    ext = max([abs(x - cx) for x, _ in points] + [abs(y - cy) for _, y in points]
+              + [half_view_px])
+    return 2.0 * ext / ppd
+
+
+WIDEN_PAD, WIDEN_CAP = 1.08, 15.0   # a wider fetch adds 8% room, never past 15°
+
+
 class _DssWait:
     """State for one canvas's wide-field DSS wait screen — the Frame dialog
     and the Explore tab each own one. ``token`` is bumped on every new fetch
     so stale lanes, spinner ticks and callbacks can tell they've been
     superseded and leave the canvas alone."""
-    __slots__ = ("token", "after_id", "fast_ready", "cancelled",
+    __slots__ = ("token", "after_id", "fast_ready", "canceled",
                  "target_id", "survey_deg", "start_ts", "angle")
 
     def __init__(self):
         self.token = 0            # bumped per fetch
         self.after_id = None      # scheduled .after() id of the spinner tick
         self.fast_ready = None    # (img, fetched_deg) once the fast lane lands
-        self.cancelled = False    # user chose "Show 5° field instead"
+        self.canceled = False    # user chose "Show 5° field instead"
         self.target_id = None
         self.survey_deg = None
         self.start_ts = None
@@ -1504,7 +1576,7 @@ class _DssWait:
 
 def _dark_window_altitudes(ra_deg, dec_deg, lat_deg, lon_deg):
     """Altitudes (degrees) every 5 minutes across tonight's dark window
-    ±30 min — the grid rows' sparkline. Uses the memoised night grid."""
+    ±30 min — the grid rows' sparkline. Uses the memoized night grid."""
     dusk, dawn, _ = _dark_jd_range(lat_deg, lon_deg)
     if dusk is None:
         return []
@@ -1737,7 +1809,7 @@ class AstroApp:
     # ═══════════════════════════════════════════════════════════════════
 
     def __init__(self, root):
-        """Initialise the app: load data, build UI, schedule deferred startup tasks."""
+        """Initialize the app: load data, build UI, schedule deferred startup tasks."""
         self.root = root
         self.root.title(f"Lightbucket Astro Planner · v{__version__}")
         # Windows renders the header bar widgets slightly wider than macOS (the
@@ -1829,7 +1901,7 @@ class AstroApp:
             "NGC": True, "IC": True, "Messier": True,
             "Caldwell": True, "Sharpless": True, "Other": True,
         }
-        # Forward-compatibility normaliser: older saved settings may lack
+        # Forward-compatibility normalizer: older saved settings may lack
         # newer keys (e.g. 'Other' added later). Default any missing key
         # to True so the user sees everything until they explicitly filter.
         for _cat in ("NGC", "IC", "Messier", "Caldwell", "Sharpless", "Other"):
@@ -1929,7 +2001,7 @@ class AstroApp:
         self.root.after(100, self.ensure_catalog_exists)
         self.root.after(200, self.refresh_twilight_header)
         self.root.after(250, self.refresh_moon_header)
-        # Snapshot widget colours AND ttk styles AFTER dynamic labels have updated
+        # Snapshot widget colors AND ttk styles AFTER dynamic labels have updated
         self._orig_colors: dict = {}
         self._orig_styles: dict = {}
         self.root.after(350, self._snapshot_original_colors)
@@ -2070,12 +2142,17 @@ class AstroApp:
         except Exception:
             pass
 
+    def _plan_target_count(self, entries=None):
+        """Targets in the plan — one target on one rig counts once, however
+        many filter rows it has."""
+        return len(self._group_plan_entries(self._plan_entries if entries is None else entries))
+
     def _on_close(self):
         """Handle the window-close event — prompt to save the session if plan has entries."""
         if self._plan_entries:
             resp = messagebox.askyesnocancel(
                 "Save Session?",
-                f"Tonight's plan has {len(self._plan_entries)} target(s).\n\n"
+                f"Tonight's plan has {self._plan_target_count()} target(s).\n\n"
                 "Would you like to save the session before closing?")
             if resp is None:
                 # Cancel — don't close
@@ -2208,7 +2285,7 @@ class AstroApp:
                        fill=label_color, font=("Helvetica", 8), justify="center")
 
     def _sidebar_draw_icon(self, cv, icon_name, color, cx, cy, bg_fill):
-        """Draw a line-art icon centred at (cx, cy) on the given canvas."""
+        """Draw a line-art icon centered at (cx, cy) on the given canvas."""
         if icon_name == "moon":
             # Crescent moon with stars
             cv.create_oval(cx-9, cy-9, cx+5, cy+9, outline=color, width=1.5)
@@ -2325,7 +2402,7 @@ class AstroApp:
 
         def _sys_hook(exc_type, exc_value, tb):
             _write(exc_type, exc_value, tb, "sys.excepthook")
-            # Preserve the default behaviour in dev so tracebacks still
+            # Preserve the default behavior in dev so tracebacks still
             # appear on the console when running from a terminal.
             sys.__excepthook__(exc_type, exc_value, tb)
 
@@ -2810,150 +2887,88 @@ class AstroApp:
     # ═══════════════════════════════════════════════════════════════════
 
     def setup_header(self):
-        """Build the top header bar: logo, title, twilight/moon readouts, planning-date picker."""
+        """Build the slim one-line header (Night Strip layout): logo, site and
+        sky (Bortle), planning-date stepper, Dusk/Dawn, Moon, Night mode and a
+        ⋯ menu. Civil/nautical times and the Moon's age/imaging hint are in
+        tooltips. Every widget other code updates (twi_label, twi_date_label,
+        bortle_choice/bortle_dropdown, moon_* labels, the date entry, the
+        Today button, night_btn) keeps its name."""
         HDR_BG  = "#1e2d3e"   # dark navy
-        SEP_COL = "#2e4a63"   # separator / accent-line colour
-        ACC_FG  = "#7eb8d4"   # light steel-blue for section titles
+        SEP_COL = "#2e4a63"   # separator / accent-line color
+        ACC_FG  = "#7eb8d4"   # light steel-blue for small captions
 
-        # Outer wrapper gives us a clean bottom-border line
         wrapper = tk.Frame(self.root, bg=HDR_BG)
         wrapper.pack(fill="x", padx=0, pady=0)
-        tk.Frame(wrapper, bg=SEP_COL, height=2).pack(side="bottom", fill="x")
+        tk.Frame(wrapper, bg=SEP_COL, height=1).pack(side="bottom", fill="x")
 
         header = tk.Frame(wrapper, bg=HDR_BG)
         header.pack(fill="x")
 
-        # ── Logo ──────────────────────────────────────────────────────────
-        # Use _resource_path so logo.png is found both in dev (next to this
-        # source file) and when packaged with PyInstaller (extracted into
-        # sys._MEIPASS at launch).  AstroPlanner.spec bundles logo.png.
+        def _sep():
+            tk.Frame(header, bg=SEP_COL, width=1).pack(side="left", fill="y", padx=12, pady=10)
+
+        # ── Logo + name ──
         try:
             _logo_path = _resource_path("logo.png")
             if _logo_path.exists():
-                img = Image.open(_logo_path).resize((80, 80), Image.Resampling.LANCZOS)
+                img = Image.open(_logo_path).resize((34, 34), Image.Resampling.LANCZOS)
                 self.logo_img = ImageTk.PhotoImage(img)
-                tk.Label(header, image=self.logo_img, bg=HDR_BG).pack(
-                    side="left", padx=(16, 8), pady=10)
+                tk.Label(header, image=self.logo_img, bg=HDR_BG).pack(side="left", padx=(12, 6), pady=6)
         except (OSError, tk.TclError, AttributeError):
-            # logo.png missing, unreadable, or Pillow can't decode it — the
-            # app runs fine without the logo.
             pass
+        tk.Label(header, text="LIGHTBUCKET\nASTRO PLANNER", font=("Helvetica", 9, "bold"),
+                 justify="left", bg=HDR_BG, fg="#ffffff").pack(side="left", padx=(0, 2))
 
-        # ── App title ─────────────────────────────────────────────────────
-        tk.Label(header, text="LIGHTBUCKET\nASTRO PLANNER",
-                 font=("Helvetica", 13, "bold"), justify="left",
-                 bg=HDR_BG, fg="#ffffff").pack(side="left", padx=(0, 4), pady=10)
-
-        # ── Right-side button group (packed before left items to anchor right) ──
+        # ── Right side (packed first so it anchors right): Night + ⋯ ──
         right_frame = tk.Frame(header, bg=HDR_BG)
-        right_frame.pack(side="right", padx=(8, 16), pady=10)
-
+        right_frame.pack(side="right", padx=(8, 12))
         self.night_mode = False
+        more_btn = tk.Label(right_frame, text="⋯", bg="#2a3f55", fg="#ffffff",
+                            font=("Helvetica", 14, "bold"), padx=10, pady=0, cursor="hand2")
+        more_btn.pack(side="right", padx=(6, 0))
+        more_btn.bind("<Button-1>", lambda e: self._show_header_menu(more_btn))
+        self._hdr_menu = None
+        self.root.bind("<Button-1>", self._header_menu_outside_click, add="+")
+        self.root.bind("<Escape>", self._close_header_menu, add="+")
+        self.root.bind("<Configure>", self._header_menu_on_resize, add="+")
+        self._more_tip = ToolTip(more_btn, "Open Data Folder · Clear Outside forecast")
+        # No tooltip over ⋯ while its menu is open (it would sit on the menu)
+        self._more_tip.suppress = lambda: self._hdr_menu is not None
         self.night_btn = ttk.Button(right_frame, text="🔴 Night Mode",
                                     command=self.toggle_night_mode, style="Night.TButton")
-        self.night_btn.pack(fill="x", pady=(0, 5))
+        self.night_btn.pack(side="right")
         ToolTip(self.night_btn, "Toggle red night-vision mode to preserve\nyour dark adaptation while observing")
 
-        data_btn = ttk.Button(right_frame, text="📁 Open Data Folder",
-                   command=self.open_data_folder, style="HDR.TButton")
-        data_btn.pack(fill="x", pady=(0, 5))
-        ToolTip(data_btn, "Open the folder where your equipment\nprofiles and catalog are stored")
-
-        clearoutside_btn = ttk.Button(right_frame, text="🌤 Clear Outside",
-                   command=self.open_clearoutside, style="HDR.TButton")
-        clearoutside_btn.pack(fill="x")
-        ToolTip(clearoutside_btn, "Open Clear Outside forecast for your\nsaved observer location")
-
-        # Helper: thin vertical separator between header sections
-        def _sep(px=18):
-            tk.Frame(header, bg=SEP_COL, width=1).pack(
-                side="left", fill="y", padx=(px, px), pady=8)
-
-        # ── Astronomical Twilight ──────────────────────────────────────────
-        _sep(px=8)
-        twi_frame = tk.Frame(header, bg=HDR_BG)
-        twi_frame.pack(side="left", pady=10)
-
-        twi_title_row = tk.Frame(twi_frame, bg=HDR_BG)
-        twi_title_row.pack(anchor="w")
-        tk.Label(twi_title_row, text="ASTRONOMICAL TWILIGHT",
-                 font=("Helvetica", 9, "bold"), bg=HDR_BG, fg=ACC_FG).pack(side="left")
-
-        self.twi_label = tk.Label(twi_frame, text="⏳ Calculating…",
-                                  font=("Helvetica", 14), bg=HDR_BG, fg="#ffffff",
-                                  width=32, anchor="w")
-        self.twi_label.pack(anchor="w", pady=(3, 1))
-        self.twi_date_label = tk.Label(twi_frame, text="",
-                                       font=("Helvetica", 9), bg=HDR_BG, fg="#a0b8cc",
-                                       width=52, anchor="w")
-        self.twi_date_label.pack(anchor="w")
-
-        # ── Sky darkness (Bortle) — sits right under dusk/dawn since it's
-        # sky-condition context, not equipment. Global: read by the Frame
-        # dialog, the Plan tab's cards/NINA export, Explore's rig reports,
-        # and the sky map. There is exactly one of
-        # these in the whole app now — Explore's Rig Builder and the
-        # equipment drawer both used to show their own second copy of this
-        # control; both were removed in favor of this single source of
-        # truth (see _on_bortle_changed). ────
-        sky_row = tk.Frame(twi_frame, bg=HDR_BG)
-        sky_row.pack(anchor="w", pady=(4, 0))
-        tk.Label(sky_row, text="SKY:", font=("Helvetica", 9, "bold"),
-                 bg=HDR_BG, fg=ACC_FG).pack(side="left", padx=(0, 6))
+        # ── Site + sky (Bortle) ──
+        _sep()
+        site_box = tk.Frame(header, bg=HDR_BG)
+        site_box.pack(side="left")
+        self._hdr_site_lbl = tk.Label(site_box, text="", font=("Helvetica", 10, "bold"),
+                                      bg=HDR_BG, fg="#ffffff", anchor="w")
+        self._hdr_site_lbl.pack(anchor="w")
+        sky_row = tk.Frame(site_box, bg=HDR_BG)
+        sky_row.pack(anchor="w")
+        tk.Label(sky_row, text="SKY", font=("Helvetica", 8, "bold"),
+                 bg=HDR_BG, fg=ACC_FG).pack(side="left", padx=(0, 4))
         self.bortle_choice = tk.StringVar(value=self.data.get("settings", {}).get(
             "default_bortle", "4 (Rural/Suburban)"))
         self.bortle_dropdown = ttk.Combobox(sky_row, textvariable=self.bortle_choice,
                                              values=list(BORTLE_FACTORS.keys()),
-                                             state="readonly", width=20)
+                                             state="readonly", width=18)
         self.bortle_dropdown.pack(side="left")
         ToolTip(self.bortle_dropdown,
                 "Sky darkness (Bortle scale) at your site —\n"
                 "feeds the exposure recommendation everywhere\n"
-                "it's used (Frame dialog, plan cards, NINA export).")
+                "it's used (Frame dialog, plan, NINA export).")
 
-        # ── Moon Phase ────────────────────────────────────────────────────
-        _sep(px=8)
-        moon_frame = tk.Frame(header, bg=HDR_BG)
-        moon_frame.pack(side="left", pady=10)
-
-        tk.Label(moon_frame, text="MOON PHASE",
-                 font=("Helvetica", 9, "bold"), bg=HDR_BG, fg=ACC_FG).pack(anchor="w")
-
-        moon_body = tk.Frame(moon_frame, bg=HDR_BG)
-        moon_body.pack(anchor="w", pady=(2, 0))
-
-        self.moon_emoji_label = tk.Label(moon_body, text="🌑",
-                                         font=("Helvetica", 28), bg=HDR_BG, fg="#ffffff")
-        self.moon_emoji_label.pack(side="left", padx=(0, 8))
-
-        moon_text_frame = tk.Frame(moon_body, bg=HDR_BG)
-        moon_text_frame.pack(side="left")
-        self.moon_name_label = tk.Label(moon_text_frame, text="",
-                                        font=("Helvetica", 12, "bold"), bg=HDR_BG, fg="#ffffff",
-                                        width=22, anchor="w")
-        self.moon_name_label.pack(anchor="w")
-        self.moon_detail_label = tk.Label(moon_text_frame, text="",
-                                          font=("Helvetica", 9), bg=HDR_BG, fg="#ffffff",
-                                          width=28, anchor="w")
-        self.moon_detail_label.pack(anchor="w", pady=(1, 0))
-        self.moon_riseset_label = tk.Label(moon_text_frame, text="",
-                                           font=("Helvetica", 9), bg=HDR_BG, fg="#aaddff",
-                                           width=30, anchor="w")
-        self.moon_riseset_label.pack(anchor="w")
-
-        # ── Planning Date picker (Option C) ───────────────────────────────
-        # Layout: tall ◀ button | center tile (mini-label + date) | tall ▶ button
-        # with a "↩ Today" link sitting beneath the whole group.
+        # ── Planning date stepper ──
         _sep()
         date_frame = tk.Frame(header, bg=HDR_BG)
-        date_frame.pack(side="left", pady=10)
-
-        nav_row = tk.Frame(date_frame, bg=HDR_BG)
-        nav_row.pack(anchor="w")
+        date_frame.pack(side="left")
 
         def _make_arrow(parent, text, cmd):
             lbl = tk.Label(parent, text=text, bg="#2a3f55", fg="#ffffff",
-                           font=("Helvetica", 8, "bold"), padx=4, pady=3, cursor="hand2")
+                           font=("Helvetica", 9, "bold"), padx=6, pady=3, cursor="hand2")
             lbl.bind("<Button-1>",        lambda e: cmd())
             lbl.bind("<Enter>",           lambda e: lbl.configure(bg="#3a5a7a"))
             lbl.bind("<Leave>",           lambda e: lbl.configure(
@@ -2962,33 +2977,124 @@ class AstroApp:
                                               bg="#2a0000" if self.night_mode else "#2a3f55"))
             return lbl
 
-        self._date_prev_btn = _make_arrow(nav_row, "◀", lambda: self._shift_planning_date(-1))
+        self._date_prev_btn = _make_arrow(date_frame, "◀", lambda: self._shift_planning_date(-1))
         self._date_prev_btn.pack(side="left")
-
-        # Center tile: mini section-label on top, editable date below
-        center_tile = tk.Frame(nav_row, bg="#1a2b3c", padx=8, pady=3)
-        center_tile.pack(side="left", padx=3)
-        tk.Label(center_tile, text="PLANNING DATE",
-                 font=("Helvetica", 8, "bold"), bg="#1a2b3c", fg=ACC_FG).pack()
-
         self._date_entry_var = tk.StringVar(value=datetime.now().strftime("%Y-%m-%d"))
-        date_entry = tk.Entry(center_tile, textvariable=self._date_entry_var,
-                              width=10, font=("Helvetica", 12),
+        date_entry = tk.Entry(date_frame, textvariable=self._date_entry_var,
+                              width=10, font=("Helvetica", 11),
                               bg="#1a2b3c", fg="#ffffff", insertbackground="#ffffff",
                               relief="flat", justify="center")
-        date_entry.pack()
+        date_entry.pack(side="left", padx=3, ipady=3)
         date_entry.bind("<Return>",   lambda e: self._apply_planning_date())
         date_entry.bind("<FocusOut>", lambda e: self._apply_planning_date())
-        ToolTip(date_entry, "Enter a date (YYYY-MM-DD) and press Enter\nto plan for a future night")
-
-        self._date_next_btn = _make_arrow(nav_row, "▶", lambda: self._shift_planning_date(+1))
+        ToolTip(date_entry, "Planning date — enter YYYY-MM-DD and press Enter\nto plan for another night")
+        self._date_next_btn = _make_arrow(date_frame, "▶", lambda: self._shift_planning_date(+1))
         self._date_next_btn.pack(side="left")
-
         self._today_btn = ttk.Button(date_frame, text="↩ Today",
                    command=self._reset_planning_date,
                    style="NavToday.TButton", cursor="hand2")
-        self._today_btn.pack(anchor="center", pady=(2, 0))
+        self._today_btn.pack(side="left", padx=(6, 0))
         ToolTip(self._today_btn, "Return to tonight's date")
+
+        # ── Astronomical dark: Dusk / Dawn (civil + nautical in the tooltip) ──
+        _sep()
+        twi_frame = tk.Frame(header, bg=HDR_BG)
+        twi_frame.pack(side="left")
+        self.twi_label = tk.Label(twi_frame, text="⏳ Calculating…",
+                                  font=("Helvetica", 11, "bold"), bg=HDR_BG, fg="#ffffff", anchor="w")
+        self.twi_label.pack(anchor="w")
+        self.twi_date_label = tk.Label(twi_frame, text="", font=("Helvetica", 8),
+                                       bg=HDR_BG, fg="#a0b8cc", anchor="w")
+        self.twi_date_label.pack(anchor="w")
+        self._twi_tips = [ToolTip(w, "Astronomical darkness (sun −18°)")
+                          for w in (self.twi_label, self.twi_date_label)]
+
+        # ── Moon ──
+        _sep()
+        moon_frame = tk.Frame(header, bg=HDR_BG)
+        moon_frame.pack(side="left")
+        self.moon_emoji_label = tk.Label(moon_frame, text="🌑", font=("Helvetica", 18),
+                                         bg=HDR_BG, fg="#ffffff")
+        self.moon_emoji_label.pack(side="left", padx=(0, 6))
+        moon_text = tk.Frame(moon_frame, bg=HDR_BG)
+        moon_text.pack(side="left")
+        self.moon_name_label = tk.Label(moon_text, text="", font=("Helvetica", 10, "bold"),
+                                        bg=HDR_BG, fg="#ffffff", anchor="w")
+        self.moon_name_label.pack(anchor="w")
+        self.moon_riseset_label = tk.Label(moon_text, text="", font=("Helvetica", 8),
+                                           bg=HDR_BG, fg="#aaddff", anchor="w")
+        self.moon_riseset_label.pack(anchor="w")
+        # Age / "Full in N d" / imaging hint: kept for refresh_moon_header,
+        # shown as the moon block's tooltip rather than a third line.
+        self.moon_detail_label = tk.Label(moon_text, text="", bg=HDR_BG)
+        self._moon_tips = [ToolTip(w, "") for w in (self.moon_emoji_label,
+                                                    self.moon_name_label,
+                                                    self.moon_riseset_label)]
+
+    def _show_header_menu(self, anchor):
+        """⋯ in the header: the less-used header actions, in a small
+        app-drawn panel (macOS draws tk.Menu natively and ignores its
+        colors, so a real menu stayed light in night mode). The panel lives
+        inside the main window rather than in a window of its own — on
+        macOS a separate window got buried behind the main one the moment
+        ⋯'s tooltip closed. Clicking ⋯ again, clicking elsewhere in the
+        window, resizing it, or Esc closes it."""
+        if self._close_header_menu():
+            return                                   # ⋯ toggles it shut
+        nm = self.night_mode
+        bg, fg, hov, edge = (("#1a0000", "#cc0000", "#3a0000", "#4a1010") if nm
+                             else ("#1a2b3c", "#ffffff", "#3a5a7a", "#2e4a63"))
+        if getattr(self, "_more_tip", None):
+            self._more_tip._hide()
+        pop = tk.Frame(self.root, bg=edge)
+        inner = tk.Frame(pop, bg=bg)
+        inner.pack(padx=1, pady=1)
+        for text, cmd in (("📁  Open Data Folder", self.open_data_folder),
+                          ("🌤  Clear Outside forecast", self.open_clearoutside)):
+            item = tk.Label(inner, text=text, bg=bg, fg=fg, anchor="w", cursor="hand2",
+                            font=("Helvetica", 10), padx=14, pady=7)
+            item.pack(fill="x")
+            item.bind("<Enter>", lambda e, w=item: w.config(bg=hov))
+            item.bind("<Leave>", lambda e, w=item: w.config(bg=bg))
+            item.bind("<Button-1>", lambda e, c=cmd: (self._close_header_menu(), c()))
+        pop.update_idletasks()
+        # Right-aligned under ⋯, in the main window's own coordinates
+        x = (anchor.winfo_rootx() - self.root.winfo_rootx()
+             + anchor.winfo_width() - pop.winfo_reqwidth())
+        y = anchor.winfo_rooty() - self.root.winfo_rooty() + anchor.winfo_height() + 2
+        pop.place(x=max(0, x), y=y)
+        pop.lift()                                   # above the tabs it floats over
+        self._hdr_menu = pop
+        self._hdr_menu_anchor = anchor
+        self._hdr_menu_size = (self.root.winfo_width(), self.root.winfo_height())
+
+    def _close_header_menu(self, event=None):
+        """Close the ⋯ popup if it's open; True if it was."""
+        pop = getattr(self, "_hdr_menu", None)
+        self._hdr_menu = None
+        if pop is None:
+            return False
+        try:
+            pop.destroy()
+        except tk.TclError:
+            return False
+        return True
+
+    def _header_menu_outside_click(self, event):
+        """A click anywhere in the main window outside ⋯ and its menu
+        closes the menu."""
+        pop = getattr(self, "_hdr_menu", None)
+        if pop is None or event.widget is getattr(self, "_hdr_menu_anchor", None):
+            return
+        if str(event.widget).startswith(str(pop)):
+            return                                   # a click on the menu itself
+        self._close_header_menu()
+
+    def _header_menu_on_resize(self, event):
+        """⋯ moves with the window's right edge, so a resize closes its menu."""
+        if event.widget is self.root and getattr(self, "_hdr_menu", None) is not None:
+            if (event.width, event.height) != getattr(self, "_hdr_menu_size", None):
+                self._close_header_menu()
 
     def _apply_planning_date(self):
         """Parse the date entry and set the global planning date, then refresh everything.
@@ -3046,6 +3152,10 @@ class AstroApp:
         lat, lon = self._get_saved_location()
         today_str = _planning_local_noon().strftime("%a %d %b %Y")
         self.twi_date_label.config(text=today_str)
+        if getattr(self, "_hdr_site_lbl", None) is not None:
+            site = (self.data.get("active_location") or "").strip()
+            self._hdr_site_lbl.config(text=f"⌖ {site}" if site else
+                                      ("⌖ Saved location" if lat is not None else "⌖ No location"))
 
         if lat is None or lon is None:
             self.twi_label.config(text="📍 No location saved",
@@ -3065,7 +3175,7 @@ class AstroApp:
                                   fg="#cc4400" if self.night_mode else "#ffcc66")
         else:
             self.twi_label.config(
-                text=f"🌆 Dusk  {dusk}   ·   🌅 Dawn  {dawn}",
+                text=f"🌆 Dusk {dusk}  ·  🌅 Dawn {dawn}",
                 fg="#ff6633" if self.night_mode else "#ffffff"
             )
 
@@ -3078,7 +3188,11 @@ class AstroApp:
             parts.append(f"Civil {c_dusk}–{c_dawn}")
         if n_dusk:
             parts.append(f"Nautical {n_dusk}–{n_dawn}")
-        self.twi_date_label.config(text=f"{today_str}   ({' | '.join(parts)})" if parts else today_str)
+        tip = "Astronomical darkness (sun −18°) — used for every window and chart"
+        if parts:
+            tip += "\n" + "\n".join(parts)
+        for t in getattr(self, "_twi_tips", []):
+            t.text = tip
 
     def refresh_moon_header(self):
         """Recompute and display current moon phase + rise/set in the header."""
@@ -3101,6 +3215,8 @@ class AstroApp:
             hint = "🔴 High interference"
 
         self.moon_detail_label.config(text=f"{detail}\n{hint}")
+        for t in getattr(self, "_moon_tips", []):
+            t.text = f"{name} · {illum_pct}% lit\n{detail}\n{hint}"
 
         # Moon rise / set times
         lat, lon = self._get_saved_location()
@@ -3125,7 +3241,7 @@ class AstroApp:
     # The app supports a red night-mode overlay for dark-adapted observing.
     # Day-mode is captured in a startup snapshot (_snapshot_original_colors
     # and _snapshot_original_styles) so that toggling back to day doesn't
-    # disturb layout — only colours are changed, never geometry.
+    # disturb layout — only colors are changed, never geometry.
 
     def _setup_day_styles(self):
         """Configure ttk styles and plain-tk tab widgets for the dark day-mode palette.
@@ -3139,10 +3255,10 @@ class AstroApp:
 
         # Windows uses the "vista"/"winnative" theme by default, which renders
         # Entry, Combobox and Button widgets using native Win32 controls that
-        # completely ignore ttk style colour overrides (fieldbackground, fg, etc.).
+        # completely ignore ttk style color overrides (fieldbackground, fg, etc.).
         # Switching to "clam" gives us a pure-Python renderer that respects every
         # style option we set — appearance and layout are unchanged; only the
-        # colour plumbing now works correctly on Windows.
+        # color plumbing now works correctly on Windows.
         #
         # macOS has the same class of problem, but only in light mode: the
         # native aqua theme adapts Entry/Combobox field colors to the OS
@@ -3163,16 +3279,13 @@ class AstroApp:
         style.configure("TButton",           background=FIELD_BG, foreground=FG)
         style.map("TButton",                 background=[("active", SEL_BG)])
 
-        # Named styles for the custom-coloured header buttons — keeping them
+        # Named styles for the custom-colored header buttons — keeping them
         # inside the ttk style system prevents the Tk option-database from
-        # resetting their colours on redraws.
+        # resetting their colors on redraws.
         style.configure("Night.TButton",    background="#222222", foreground="#cc0000",
                                             relief="raised", borderwidth=2)
         style.map("Night.TButton",          background=[("active", "#330000")],
                                             foreground=[("active", "#ff0000")])
-        style.configure("HDR.TButton",        background="#2a3f55", foreground="#ffffff",
-                                            relief="flat", borderwidth=0, padding=4)
-        style.map("HDR.TButton",            background=[("active", "#3a5a7a")])
         style.configure("NavToday.TButton", background="#2a3f55", foreground="#aaddff",
                                             relief="flat", borderwidth=0,
                                             font=("Helvetica", 9), padding=1)
@@ -3189,7 +3302,7 @@ class AstroApp:
         style.configure("TScrollbar",        background=FIELD_BG, troughcolor=TAB_BG)
 
         # Explore tab's rotate slider — dark trough + orange thumb to match
-        # the tab's own navy/orange palette (the tab draws its own colours
+        # the tab's own navy/orange palette (the tab draws its own colors
         # directly rather than using TAB_BG, since it's always dark
         # regardless of night mode). Only rendered on the "clam" theme (see
         # the comment above about Windows/macOS-light forcing clam); macOS
@@ -3200,7 +3313,7 @@ class AstroApp:
 
         # Explore tab's floating zoom +/- pill — flat, borderless, sized to
         # sit flush inside the pill frame (same "named custom button style"
-        # pattern as NavToday.TButton / HDR.TButton above).
+        # pattern as NavToday.TButton above).
         style.configure("ExploreZoom.TButton",
                         background="#131f2e", foreground="#e8edf2",
                         relief="flat", borderwidth=0, padding=(0, 3),
@@ -3245,7 +3358,7 @@ class AstroApp:
         self.root.option_add("*TCombobox*Listbox.selectForeground", FG)
 
     def _snapshot_original_colors(self):
-        """Walk the full widget tree and store every tk widget's original colours.
+        """Walk the full widget tree and store every tk widget's original colors.
         Called once at startup (after dynamic labels have rendered) so day-mode
         can restore the exact original appearance pixel-for-pixel."""
         _prop_map = {
@@ -3286,7 +3399,7 @@ class AstroApp:
 
     def _snapshot_original_styles(self):
         """Capture every ttk style element's configure() and map() values at startup.
-        Night mode overlays colours on top of these; day mode restores them exactly,
+        Night mode overlays colors on top of these; day mode restores them exactly,
         without ever calling theme_use() — so layout, padding and geometry are never disturbed."""
         style = ttk.Style()
         elements = [
@@ -3294,7 +3407,7 @@ class AstroApp:
             "TButton", "TNotebook", "TNotebook.Tab",
             "Treeview", "Treeview.Heading",
             "TCheckbutton", "TScrollbar", "TCombobox", "TEntry",
-            "Night.TButton", "NavToday.TButton", "HDR.TButton",
+            "Night.TButton", "NavToday.TButton",
         ]
         for el in elements:
             self._orig_styles[el] = {
@@ -3307,7 +3420,10 @@ class AstroApp:
         self.night_mode = not self.night_mode
         self._apply_night_mode()
         self.root.after(30, self._redraw_pa_tapes)
-        # Redraw altitude chart with updated text colours
+        self.root.after(30, self._theme_dock_buttons)
+        self.root.after(40, self._insp_draw_sky)
+        self.root.after(45, self._insp_recalc)        # button/chip states over the recolor
+        # Redraw altitude chart with updated text colors
         if self.current_target_info is not None:
             lat, lon = self._get_saved_location()
             if lat is not None:
@@ -3326,8 +3442,8 @@ class AstroApp:
     def _apply_night_mode(self):
         """Apply the currently-selected theme to every ttk style and tk widget.
 
-        Night mode overlays red colours on top of the existing theme without
-        calling ``theme_use()``.  Day mode restores from the startup colour and
+        Night mode overlays red colors on top of the existing theme without
+        calling ``theme_use()``.  Day mode restores from the startup color and
         style snapshots so layout and geometry are preserved exactly.
         """
         style = ttk.Style()
@@ -3341,12 +3457,10 @@ class AstroApp:
             style.configure("Night.TButton",    background="#330000", foreground="#ff4444")
             style.map("Night.TButton",          background=[("active", "#440000")],
                                                 foreground=[("active", "#ff6666")])
-            style.configure("HDR.TButton",      background="#2a0000", foreground="#cc0000")
-            style.map("HDR.TButton",            background=[("active", "#3a0000")])
             style.configure("NavToday.TButton", background="#2a0000", foreground="#993300")
             style.map("NavToday.TButton",       background=[("active", "#3a0000")])
 
-            # Apply colour overrides directly on the current theme — no theme_use()
+            # Apply color overrides directly on the current theme — no theme_use()
             # so layout, padding, tab alignment and geometry are completely unchanged.
             style.configure(".",                 background=bg,       foreground=fg)
             style.configure("TFrame",            background=bg)
@@ -3396,7 +3510,7 @@ class AstroApp:
             self.root.option_add("*TCombobox*Listbox.selectBackground", select_bg)
             self.root.option_add("*TCombobox*Listbox.selectForeground", fg)
 
-            # Walk tk (non-ttk) widgets and recolour them directly
+            # Walk tk (non-ttk) widgets and recolor them directly
             def _recolor(widget):
                 cls = widget.__class__.__name__
                 try:
@@ -3481,7 +3595,7 @@ class AstroApp:
             except Exception:
                 pass
             # Explore's report panel — same situation: rebuild so its chip
-            # row (hardcoded day colours) and header/section-tag text pick
+            # row (hardcoded day colors) and header/section-tag text pick
             # up the red night palette too. The report body's own tags
             # ("optimal"/"sec_framing"/etc.) are already caught by the
             # generic _recolor walker above (it re-tags every tk.Text it
@@ -3491,7 +3605,7 @@ class AstroApp:
             except Exception:
                 pass
 
-            # Update banner — created after the colour snapshot, so rebuild it
+            # Update banner — created after the color snapshot, so rebuild it
             # rather than relying on the recolor walker.
             try:
                 self._retheme_update_banner()
@@ -3514,14 +3628,14 @@ class AstroApp:
                 except Exception:
                     pass
 
-            # Restore Combobox dropdown popup to day colours (dark navy palette —
+            # Restore Combobox dropdown popup to day colors (dark navy palette —
             # NOT system white/black, since the whole app uses the custom dark theme)
             self.root.option_add("*TCombobox*Listbox.background",       "#263545")
             self.root.option_add("*TCombobox*Listbox.foreground",       "#ffffff")
             self.root.option_add("*TCombobox*Listbox.selectBackground", "#3a5a7a")
             self.root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
 
-            # Restore every tk widget's exact original colour from startup snapshot
+            # Restore every tk widget's exact original color from startup snapshot
             for widget, props in self._orig_colors.items():
                 try:
                     widget.configure(**props)
@@ -3534,7 +3648,7 @@ class AstroApp:
                     btn.configure(bg="#2a3f55", fg="#ffffff")
                 except Exception:
                     pass
-            # Text-widget tag colours back to day palette — the night-mode
+            # Text-widget tag colors back to day palette — the night-mode
             # walker re-tags Explore's report generically on the way in.
             try:
                 self._explore_report_txt.tag_configure("optimal",   foreground="#4caf50", font=("Helvetica", 11, "bold"))
@@ -3585,7 +3699,7 @@ class AstroApp:
             except Exception:
                 pass
             # Explore legend cards — same dynamic-widget situation as the
-            # queue/plan cards above: rebuild so they return to day colours.
+            # queue/plan cards above: rebuild so they return to day colors.
             try:
                 self._explore_refresh_cards()
             except Exception:
@@ -3626,12 +3740,12 @@ class AstroApp:
             self._apply_night_mode()
 
     def _theme_popup(self, popup):
-        """Apply the current day/night colour theme to a Toplevel popup window.
+        """Apply the current day/night color theme to a Toplevel popup window.
 
         ttk styles are global so all ttk widgets inside the popup already inherit
         the correct palette.  What this method does:
-          1. Sets the Toplevel background (shows as the window border/gap colour).
-          2. Walks any plain-tk widgets (tk.Label, tk.Frame, etc.) and recolours them.
+          1. Sets the Toplevel background (shows as the window border/gap color).
+          2. Walks any plain-tk widgets (tk.Label, tk.Frame, etc.) and recolors them.
         Call this once, after all widgets have been added to the popup."""
         if self.night_mode:
             bg, fg = "#1a0000", "#cc0000"
@@ -3944,6 +4058,8 @@ class AstroApp:
         # the "slow lane" is still in flight, with a live elapsed timer and
         # a "Show 5° field instead" cancel pill drawn on the FOV canvas.
         self._fov_wait = _DssWait()
+        self._fov_widen_wait = _DssWait()  # "⤢ Load wider field" fetches
+        self._fov_widen_pill = None        # that pill (Frame dialog only)
         self._fov_result_token = None     # token that produced the currently cached/
                                            # displayed DSS image — see _show_dss_result's
                                            # size tie-break, which must only compare
@@ -4099,11 +4215,8 @@ class AstroApp:
         # succeed (it's a different scope/camera, not a duplicate). This
         # also means the icon self-corrects when you switch back to a rig
         # a target really is planned under -- no separate state to track.
-        in_plan = any(e["target_id"] == t["id"]
-                      and e.get("scope") == self.scope_choice.get()
-                      and e.get("camera") == self.camera_choice.get()
-                      and e.get("filter_mode") == self.filter_mode.get()
-                      for e in self._plan_entries)
+        # ...and the reducer: switching 0.80× → 0.75× is a different rig.
+        in_plan = self._planned_on_chips(t["id"])
         accent  = GR if in_plan else "#3a4a5c"
 
         row = tk.Frame(parent, bg=P, highlightthickness=1,
@@ -4289,10 +4402,19 @@ class AstroApp:
         ttk.Button(ctrl_row, text="−", width=2,
                    command=lambda: self._apply_zoom(1 / 1.25)).pack(side="left", padx=1)
         zoom_label = tk.Label(ctrl_row, text="1.0×", bg="#0d1620", fg="#ffffff",
-                               font=("Helvetica", 9), width=4)
+                               font=("Helvetica", 9), width=5)     # fits "0.64×"
         zoom_label.pack(side="left")
         ttk.Button(ctrl_row, text="+", width=2,
                    command=lambda: self._apply_zoom(1.25)).pack(side="left", padx=1)
+        fit_btn = ttk.Button(ctrl_row, text="⊡ Fit", width=5, command=self._fov_fit)
+        fit_btn.pack(side="left", padx=(6, 1))
+        ToolTip(fit_btn, "Zoom so the whole frame is visible")
+
+        # "⤢ Load N° field" — floats on the preview's top-right corner and
+        # only shows when the frame or the view runs past the image.
+        widen_pill = tk.Label(fov_canvas, text="", font=("Helvetica", 9), padx=10, pady=3,
+                              cursor="hand2", highlightthickness=1)
+        widen_pill.bind("<Button-1>", lambda e: self._fov_pill_click())
 
         fov_canvas.bind("<ButtonPress-1>",   self._fov_mouse_down)
         fov_canvas.bind("<B1-Motion>",       self._fov_mouse_drag)
@@ -4307,6 +4429,7 @@ class AstroApp:
         self.alt_canvas      = chart_canvas
         self._rot_label      = rot_label
         self._zoom_label     = zoom_label
+        self._fov_widen_pill = widen_pill
 
         def _restore_originals():
             # Release the dialog's widgets: with no Frame view open, the
@@ -4316,6 +4439,8 @@ class AstroApp:
             self.alt_canvas     = None
             self._rot_label     = None
             self._zoom_label    = None
+            self._fov_widen_pill = None
+            self._fov_widen_wait.token += 1      # drop any wider-field fetch in flight
 
         def _on_cancel():
             _restore_originals()
@@ -4357,11 +4482,7 @@ class AstroApp:
         # Confirm is going to update that row's framing rather than add a
         # new one (see allow_update_framing above) -- label it accordingly
         # so that's not a surprise.
-        _already_planned = any(
-            pe["target_id"] == t["id"] and pe.get("scope") == self.scope_choice.get()
-            and pe.get("camera") == self.camera_choice.get()
-            and pe.get("filter_mode") == self.filter_mode.get()
-            for pe in self._plan_entries)
+        _already_planned = self._planned_on_chips(t["id"])
 
         btn_row = tk.Frame(dlg, bg="#0d1620")
         btn_row.pack(fill="x", padx=16, pady=(6, 16))
@@ -4643,11 +4764,11 @@ class AstroApp:
             card.grid(row=r + row_offset, column=c, sticky="nsew", padx=6, pady=4)
             self._bind_wheel(card, self._grid_canvas, recursive=True)
 
-        # Fresh cards are built with day colours. The grid fills in
+        # Fresh cards are built with day colors. The grid fills in
         # asynchronously (after its background scan), so it lands AFTER
         # anything else re-themed the tab — e.g. switching back to Tonight's
         # Plan re-applied night mode for the plan rail, then this scan
-        # finished and repainted the grid in day colours. Re-apply here, the
+        # finished and repainted the grid in day colors. Re-apply here, the
         # same way _refresh_plan_tree does for its cards.
         if getattr(self, "night_mode", False):
             self._apply_night_mode()
@@ -4749,7 +4870,7 @@ class AstroApp:
         self.plan_search.bind("<FocusOut>", self._plan_search_on_focus_out)
 
         # A plain "it's a text box" placeholder — a dedicated style so the
-        # grey only ever applies while the placeholder itself is showing;
+        # gray only ever applies while the placeholder itself is showing;
         # swapping back to the "PlanSearch.TEntry" style (rather than
         # setting an instance-level foreground override) means the real
         # typed text keeps tracking the normal day/night TEntry color
@@ -4759,10 +4880,10 @@ class AstroApp:
         style.configure("PlanSearch.TEntry", padding=(8, 6))
         style.configure("PlanSearchPlaceholder.TEntry", foreground="#667788", padding=(8, 6))
         # TEntry's own style.map forces foreground back to the normal text
-        # colour in the "!disabled"/"focus"/"" states (see _setup_day_styles),
+        # color in the "!disabled"/"focus"/"" states (see _setup_day_styles),
         # and a derived style inherits that map unless it defines its own —
         # without this override the placeholder text rendered in the normal
-        # white/red day/night colour instead of grey, no matter what
+        # white/red day/night color instead of gray, no matter what
         # style.configure() above set as the plain default.
         style.map("PlanSearchPlaceholder.TEntry",
                   foreground=[("!disabled", "#667788"), ("focus", "#667788"), ("", "#667788")])
@@ -4827,7 +4948,7 @@ class AstroApp:
     _PLAN_SEARCH_PLACEHOLDER = "Search catalog…"
 
     def _plan_search_show_placeholder(self):
-        """Show the grey "Search catalog…" hint text — only when the box
+        """Show the gray "Search catalog…" hint text — only when the box
         is actually empty, so this never clobbers real (possibly emptied-
         then-refocused) user input."""
         if self.plan_search.get():
@@ -4839,7 +4960,7 @@ class AstroApp:
     def _plan_search_clear_placeholder(self):
         """Clear the placeholder (called on focus-in) and restore the
         normal (padded) entry style so typed text tracks the current
-        day/night color instead of staying grey."""
+        day/night color instead of staying gray."""
         if self._plan_search_placeholder_active:
             self._plan_search_placeholder_active = False
             self.plan_search.delete(0, tk.END)
@@ -5339,44 +5460,38 @@ class AstroApp:
         self._equip_drawer = None
 
     def setup_plan_tab(self):
-        """Build the Plan tab: the browsing grid (left) beside the
-        Tonight's Plan rail (right), with a full-width collapsible
-        schedule-timeline (Gantt) strip below both. Adding a target
-        commits straight to _plan_entries (see _add_target_to_plan_direct)."""
+        """Build the Plan tab in the Night Strip layout: the Rig Lanes
+        across the top with the Plan dock (totals and Save / Load / Report /
+        Send to NINA / Clear) along their bottom edge; below them the
+        browsing grid (left) and the Inspector for the selected block
+        (right). Adding a target commits straight to _plan_entries (see
+        _add_target_to_plan_direct)."""
         tab_outer = ttk.Frame(self.tab_plan)
         tab_outer.pack(fill="both", expand=True)
+        STRIP_BG = "#050810"
 
-        # ── Full-width collapsible schedule-timeline strip ─────────────────
-        # Packed BEFORE `split` below, and to the bottom, so it reserves its
-        # own height first — the same pack-order lesson as the plan card
-        # list's scrollbar (see the comment further down): the sibling
-        # packed first with expand=True would otherwise claim the entire
-        # cavity and leave nothing for this strip.
-        self._gantt_strip = tk.Frame(tab_outer, bg="#050810", highlightthickness=1,
+        # ── Night Strip (Rig Lanes) — packed first, at the top, so its
+        # height is reserved before the expanding grid below takes the rest.
+        self._gantt_strip = tk.Frame(tab_outer, bg=STRIP_BG, highlightthickness=1,
                                       highlightbackground="#2e4a63")
-
-        gantt_header = tk.Frame(self._gantt_strip, bg="#050810")
+        gantt_header = tk.Frame(self._gantt_strip, bg=STRIP_BG)
         gantt_header.pack(fill="x", padx=12, pady=(6, 2))
-        tk.Label(gantt_header, text="SCHEDULE TIMELINE", bg="#050810", fg="#7eb8d4",
+        tk.Label(gantt_header, text="NIGHT STRIP", bg=STRIP_BG, fg="#7eb8d4",
                  font=("Helvetica", 9, "bold")).pack(side="left")
-        tk.Label(gantt_header, text="·  one lane per rig  ·  drag a block to move it",
-                 bg="#050810", fg="#556677", font=("Helvetica", 9)).pack(side="left", padx=(6, 0))
-        self._gantt_collapse_btn = tk.Label(gantt_header, text="⌄ collapse", bg="#050810",
+        tk.Label(gantt_header, text="·  one lane per rig  ·  click a block to inspect it, drag to move it",
+                 bg=STRIP_BG, fg="#556677", font=("Helvetica", 9)).pack(side="left", padx=(6, 0))
+        self._gantt_collapse_btn = tk.Label(gantt_header, text="⌄ collapse", bg=STRIP_BG,
                  fg="#38bdf8", font=("Helvetica", 9, "underline"), cursor="hand2")
         self._gantt_collapse_btn.pack(side="right")
         self._gantt_collapse_btn.bind("<Button-1>", lambda e: self._toggle_gantt_strip())
 
-        self._gantt_body = tk.Frame(self._gantt_strip, bg="#050810")
+        self._gantt_body = tk.Frame(self._gantt_strip, bg=STRIP_BG)
         self._gantt_body.pack(fill="x")
         self._gantt_collapsed = False
 
-        self.queue_gantt = tk.Canvas(self._gantt_body, height=190, bg="#050810",
+        self.queue_gantt = tk.Canvas(self._gantt_body, height=190, bg=STRIP_BG,
                                      highlightthickness=0)
         self.queue_gantt.pack(fill="x", padx=12, pady=(0, 2))
-        self._gantt_note_lbl = ttk.Label(self._gantt_body, text="",
-                                         font=("Helvetica", 9, "italic"), foreground="#cc8800")
-        self._gantt_note_lbl.pack(anchor="w", padx=12, pady=(0, 8))
-
         self.queue_gantt.bind("<ButtonPress-1>",   self._gantt_press)
         self.queue_gantt.bind("<B1-Motion>",       self._gantt_drag)
         self.queue_gantt.bind("<ButtonRelease-1>", self._gantt_release)
@@ -5384,147 +5499,127 @@ class AstroApp:
         self.queue_gantt.bind("<Configure>",       lambda e: self._draw_queue_gantt())
         self.queue_gantt.bind("<Map>",             lambda e: self.root.after(20, self._draw_queue_gantt))
 
-        self._gantt_strip.pack(side="bottom", fill="x")
+        self._build_plan_dock(self._gantt_body, STRIP_BG)
+        self._gantt_strip.pack(side="top", fill="x", padx=12, pady=(10, 0))
 
+        # ── Below: browsing grid (left) | Inspector (right) ──
         split = ttk.Frame(tab_outer)
         split.pack(side="top", fill="both", expand=True)
-        self._plan_split = split   # equipment drawer (Phase 3) overlays this
+        self._plan_split = split   # equipment drawer overlays this
 
         leftpane = ttk.Frame(split)
         leftpane.pack(side="left", fill="both", expand=True, padx=(20, 10), pady=10)
         self._build_plan_left_pane(leftpane)
 
-        rightpane = ttk.Frame(split, width=380)
+        rightpane = tk.Frame(split, width=380, bg="#0e1a28", highlightthickness=1,
+                             highlightbackground="#1e2d3e")
         rightpane.pack(side="left", fill="y", padx=(0, 20), pady=10)
         rightpane.pack_propagate(False)
+        self._build_inspector(rightpane)
 
-        outer = rightpane   # rightpane is already packed above; everything
-                             # below just parents its widgets to it, same as
-                             # the original single-column layout did to
-                             # the old top-level `outer` frame.
+        self._plan_card_selected = None     # selected plan row (its block is the selection)
 
-        # Empty-state message (shown when no entries)
-        self._plan_empty_label = ttk.Label(outer,
-            text="No targets in tonight's plan yet.\n\n"
-                 "Add targets from the grid on the left with\n"
-                 "their ＋ button, or frame one first.",
-            font=("Helvetica", 12), foreground="#556677", justify="center")
-        self._plan_empty_label.pack(pady=(60, 0))
+        # Plan shortcuts: Ctrl+S save, Ctrl+O load (⌘ on macOS).
+        mod = "Command" if sys.platform == "darwin" else "Control"
+        self.root.bind(f"<{mod}-s>", lambda e: (self._save_session_as(), "break")[1])
+        self.root.bind(f"<{mod}-o>", lambda e: (self._load_session(), "break")[1])
 
-        # Scrollable card container (replaces ttk.Treeview). NOT packed here
-        # — see the bottom-anchored action cluster comment further down,
-        # where this is packed last, deliberately, alongside totals_frame/
-        # reorder_frame/icon_row.
-        tree_frame = ttk.Frame(outer)
-        self._plan_tree_frame = tree_frame
+    def _build_plan_dock(self, parent, bg):
+        """The Plan dock: totals on the left, plan actions on the right,
+        along the bottom edge of the Night Strip (approved Option A)."""
+        dock = tk.Frame(parent, bg=bg)
+        dock.pack(fill="x", padx=12, pady=(4, 10))
+        tk.Frame(dock, bg="#1c2b3d", height=1).pack(fill="x", pady=(0, 8))
+        row = tk.Frame(dock, bg=bg)
+        row.pack(fill="x")
 
-        self._plan_cards_canvas = tk.Canvas(tree_frame, height=300, bg="#0e1a28",
-                                             highlightthickness=0)
-        self._plan_cards_scrollbar = ttk.Scrollbar(tree_frame, orient="vertical",
-                                                     command=self._plan_cards_canvas.yview)
-        self._plan_cards_inner = tk.Frame(self._plan_cards_canvas, bg="#0e1a28")
-        self._plan_cards_inner.bind("<Configure>",
-            lambda e: self._plan_cards_canvas.configure(
-                scrollregion=self._plan_cards_canvas.bbox("all")))
-        self._plan_cards_canvas.create_window((0, 0), window=self._plan_cards_inner,
-                                               anchor="nw", tags="inner")
-        self._plan_cards_canvas.bind("<Configure>",
-            lambda e: self._plan_cards_canvas.itemconfig("inner", width=e.width))
-        self._plan_cards_canvas.configure(yscrollcommand=self._plan_cards_scrollbar.set)
-        # Pack the scrollbar BEFORE the canvas.  With side="left"/expand=True
-        # packed first, Tk's packer greedily hands the expanding canvas the
-        # *entire* cavity and only then tries to fit the scrollbar into
-        # whatever's left — squeezing it down to ~1px instead of its real
-        # ~15px, and (worse) leaving the canvas a few px wider than it should
-        # be, which is what let card content spill past the rail's edge.
-        # Packing the non-expanding scrollbar first reserves its natural
-        # width up front, so the canvas correctly gets the remainder.
-        self._plan_cards_scrollbar.pack(side="right", fill="y")
-        self._plan_cards_canvas.pack(side="left", fill="both", expand=True)
+        self._plan_total_alloc_var = tk.StringVar(value="—")
+        self._plan_total_int_var   = tk.StringVar(value="—")
+        self._plan_total_subs_var  = tk.StringVar(value="—")
+        for var, cap in ((self._plan_total_alloc_var, "ALLOCATED"),
+                         (self._plan_total_int_var, "INTEGRATION"),
+                         (self._plan_total_subs_var, "SUBS")):
+            box = tk.Frame(row, bg=bg)
+            box.pack(side="left", padx=(0, 22))
+            tk.Label(box, textvariable=var, bg=bg, fg="#ffffff",
+                     font=("Helvetica", 13, "bold")).pack(anchor="w")
+            tk.Label(box, text=cap, bg=bg, fg="#8ea3b8",
+                     font=("Helvetica", 7, "bold")).pack(anchor="w")
 
-        # Mousewheel scrolling — bind on the canvas AND the embedded inner
-        # frame.  Card widgets created later in _refresh_plan_tree get the
-        # same bindings recursively, because Tk routes MouseWheel events to
-        # the widget under the cursor; once cards fill the visible area the
-        # canvas itself never sees the wheel.
-        self._bind_wheel(self._plan_cards_canvas, self._plan_cards_canvas)
-        self._bind_wheel(self._plan_cards_inner, self._plan_cards_canvas)
+        # Buttons, right to left (packed side="right").
+        mod = "⌘" if sys.platform == "darwin" else "Ctrl+"
+        self._dock_button(row, "✕ Clear", self._clear_plan, "danger",
+                          "Remove every target from tonight's plan.")
+        self._dock_button(row, "🔭 Send to NINA", self._export_nina, "nina",
+                          "Export tonight's plan as a NINA target set\n(.ninaTargetSet) for import into N.I.N.A.\n"
+                          "Each target becomes a CaptureSequenceList\nwith its sub-exposure and sub-count filled in.")
+        self._dock_button(row, "📄 Report", self._export_session, "normal",
+                          "Save tonight's plan as a text or HTML report.\nThe HTML report embeds a per-target altitude chart;\n"
+                          "choose the format in the Save dialog's file-type list.")
+        self._dock_button(row, "📂 Load", self._load_session, "normal",
+                          f"Load a saved session into tonight's plan.  ({mod}O)")
+        self._dock_button(row, "💾 Save", self._save_session_as, "normal",
+                          f"Save tonight's plan to a named .json file.  ({mod}S)")
 
-        # Card selection state
-        self._plan_card_selected = None
-        self._plan_card_widgets = []
-        self._plan_drag = None
+        # Timeline notes ("Scheduled 7 targets…") sit between totals and buttons.
+        self._gantt_note_lbl = tk.Label(row, text="", bg=bg, fg="#cc8800",
+                                        font=("Helvetica", 9, "italic"), anchor="w")
+        self._gantt_note_lbl.pack(side="left", fill="x", expand=True, padx=(4, 8))
 
-        # Totals row (not packed yet — see the bottom-anchored action
-        # cluster comment below)
-        totals_frame = ttk.Frame(outer)
-        self._plan_total_alloc_var = tk.StringVar(value="")
-        self._plan_total_int_var   = tk.StringVar(value="")
-        self._plan_total_subs_var  = tk.StringVar(value="")
-        ttk.Label(totals_frame, text="Totals:", font=("Helvetica", 11, "bold")).pack(side="left", padx=(0, 10))
-        ttk.Label(totals_frame, textvariable=self._plan_total_alloc_var, font=("Helvetica", 11)).pack(side="left", padx=(0, 14))
-        ttk.Label(totals_frame, textvariable=self._plan_total_int_var,   font=("Helvetica", 11)).pack(side="left", padx=(0, 14))
-        ttk.Label(totals_frame, textvariable=self._plan_total_subs_var,  font=("Helvetica", 11)).pack(side="left")
+    def _dock_button(self, parent, text, command, kind, tip):
+        """One Plan-dock button (a Label with hover), packed to the right."""
+        day = {"normal": ("#132235", "#e6edf5", "#23384f", "#1d3350"),
+               "nina":   ("#22c55e", "#04210f", "#22c55e", "#34d399"),
+               "danger": ("#050810", "#fca5a5", "#4a1d24", "#2a1015")}[kind]
+        bg, fg, edge, hover = day
+        btn = tk.Label(parent, text=text, bg=bg, fg=fg, cursor="hand2",
+                       font=("Helvetica", 10, "bold" if kind == "nina" else "normal"),
+                       padx=12, pady=5, highlightthickness=1, highlightbackground=edge)
+        btn.pack(side="right", padx=(6, 0))
+        btn.bind("<Button-1>", lambda e: command())
+        btn._lb_day = (bg, fg, edge)
+        self.__dict__.setdefault("_dock_btns", []).append(btn)
+        if self.night_mode:
+            btn.config(bg="#1a0000", fg="#cc0000", highlightbackground="#4a1010")
 
-        # Reorder controls — Move Up/Down and Order by Transit, acting on
-        # the selected card above.
-        reorder_frame = ttk.Frame(outer)  # not packed yet — see below
-        up_btn = ttk.Button(reorder_frame, text="↑", width=3, command=self._plan_move_up)
-        up_btn.pack(side="left", padx=(0, 4))
-        ToolTip(up_btn, "Move the selected plan entry\nearlier in the list.")
-        down_btn = ttk.Button(reorder_frame, text="↓", width=3, command=self._plan_move_down)
-        down_btn.pack(side="left", padx=(0, 10))
-        ToolTip(down_btn, "Move the selected plan entry\nlater in the list.")
-        order_btn = ttk.Button(reorder_frame, text="★ Order by Transit",
-                               command=self._plan_suggest_order)
-        order_btn.pack(side="left")
-        ToolTip(order_btn, "Sort tonight's plan by each\ntarget's meridian transit time.")
+        def _enter(e):
+            if self.night_mode:
+                btn.config(bg="#3a0000", fg="#ff5555")
+            else:
+                btn.config(bg=hover)
 
-        # No standalone Remove control here anymore — each card now carries
-        # its own 🗑 icon (see _refresh_plan_tree), which covers removal
-        # without needing a card selected first, so a second copy of the
-        # same action on this row was redundant.
+        def _leave(e):
+            if self.night_mode:
+                btn.config(bg="#1a0000", fg="#cc0000")
+            else:
+                btn.config(bg=bg, fg=fg)
+        btn.bind("<Enter>", _enter, add="+")
+        btn.bind("<Leave>", _leave, add="+")
+        ToolTip(btn, tip)
+        return btn
 
-        # Action buttons — an icon-only toolbar (Clear, Save, Load, Export,
-        # NINA) with hover tooltips, sized for the fixed 380px rail. Each
-        # plan card has its own remove icon.
-        icon_row = ttk.Frame(outer)  # not packed yet — see below
-        self._make_icon_button(icon_row, "✕", self._clear_plan,
-            "Remove all entries from\ntonight's plan.")
-        ttk.Separator(icon_row, orient="vertical").pack(side="left", fill="y", padx=4)
-        self._make_icon_button(icon_row, "💾", self._save_session_as,
-            "Save tonight's plan to a named\n.json file for future reference.")
-        self._make_icon_button(icon_row, "📂", self._load_session,
-            "Load a previously saved session\ninto tonight's plan.")
-        ttk.Separator(icon_row, orient="vertical").pack(side="left", fill="y", padx=4)
-        self._make_icon_button(icon_row, "📄", self._export_session,
-            "Save tonight's plan as a text or HTML report.\nThe HTML report embeds a per-target altitude chart;\nchoose the format in the Save dialog's file-type list.\nPrint the HTML to PDF from your browser if needed.")
-        self._make_icon_button(icon_row, "🔭", self._export_nina,
-            "Export tonight's plan as a NINA target set\n(.ninaTargetSet) for import into N.I.N.A.\nEach target becomes a CaptureSequenceList\nwith its sub-exposure and sub-count filled in.")
+    def _theme_dock_buttons(self):
+        """Dock/Inspector buttons in the current theme (their borders and
+        the NINA green aren't covered by the night recolor walker)."""
+        live = []
+        for b in getattr(self, "_dock_btns", []):
+            try:
+                if self.night_mode:
+                    b.config(bg="#1a0000", fg="#cc0000", highlightbackground="#4a1010")
+                else:
+                    bg, fg, edge = b._lb_day
+                    b.config(bg=bg, fg=fg, highlightbackground=edge)
+                live.append(b)
+            except tk.TclError:
+                pass                    # destroyed (Inspector rebuilt)
+        self._dock_btns = live
 
-        # ── Bottom-anchored action cluster + expanding card list ───────────
-        # Packed here, as one block, now that every widget above exists —
-        # and in this specific side/order combination, so the always-needed
-        # action rows (totals, reorder, icon toolbar) reserve their natural
-        # height FIRST, no matter how little vertical room `outer` actually
-        # has. Tk's packer carves cavity strictly in packing-call order, so
-        # a side="top" tree_frame packed EARLY (as this used to do) claims
-        # its own natural size but leaves whatever's left over for whoever
-        # comes next; when the plan is empty, the empty-state label's extra
-        # ~110px was enough to starve totals_frame/reorder_frame/icon_row
-        # down to a sliver (icon_row measured a literal 1x1 px parcel —
-        # Jerry: "the buttons shrink to about 1/4 of their height and you
-        # can't see the text or icons on them"). Packing these three with
-        # side="bottom", in REVERSE visual order (icon_row first so it lands
-        # flush at the very bottom, then reorder_frame just above it, then
-        # totals_frame above that), reserves their combined height up front;
-        # tree_frame (side="top", fill="both", expand=True), packed LAST,
-        # then simply takes whatever vertical space remains above them —
-        # shrinking gracefully (it already scrolls) instead of the reverse.
-        icon_row.pack(side="bottom", fill="x", pady=(4, 4))
-        reorder_frame.pack(side="bottom", fill="x", pady=(0, 4))
-        totals_frame.pack(side="bottom", fill="x", pady=(4, 4))
-        tree_frame.pack(fill="both", expand=True)
+    def _build_inspector(self, parent):
+        """Right-hand Inspector shell — its content is rebuilt by
+        _refresh_plan_tree for the selected block."""
+        self._insp_body = tk.Frame(parent, bg="#0e1a28")
+        self._insp_body.pack(fill="both", expand=True, padx=14, pady=(10, 10))
+        self._insp_body.bind("<Configure>", lambda e: self.root.after_idle(self._insp_fit))
 
     def _make_icon_button(self, parent, icon, command, tooltip_text,
                           base_fg="#e6eef6", hover_fg="#ffffff"):
@@ -5533,13 +5628,13 @@ class AstroApp:
         icon rows. Returns the Label so callers can restyle it further if
         needed.
 
-        Frameless: near-white icon on the panel colour, with a soft pill
-        behind it on hover. The background is the app's panel colour
+        Frameless: near-white icon on the panel color, with a soft pill
+        behind it on hover. The background is the app's panel color
         (DAY_TAB_BG), NOT a ttk style lookup — this row is built before
         _setup_day_styles runs, so a lookup returned the native theme's
         light background on Windows (white buttons). Hover follows night
-        mode, since the night recolour walker sets these labels' resting
-        colours but not their hover ones."""
+        mode, since the night recolor walker sets these labels' resting
+        colors but not their hover ones."""
         bg = DAY_TAB_BG
         lbl = tk.Label(parent, text=icon, bg=bg, fg=base_fg,
                        font=("Helvetica", 15), cursor="hand2", padx=7, pady=2)
@@ -5949,7 +6044,7 @@ class AstroApp:
                 self._set_update_status(f"You're up to date (v{__version__}).", "#4caf50")
             return
 
-        # A newer release exists.  Honour a skip only on the automatic path —
+        # A newer release exists.  Honor a skip only on the automatic path —
         # an explicit "Check now" should always show what's out there.
         skipped = self.data.get("settings", {}).get("skipped_version", "")
         if not manual and skipped and _parse_version(skipped) == latest:
@@ -6050,7 +6145,7 @@ class AstroApp:
         The banner is created after ``_snapshot_original_colors`` runs, so it
         isn't in ``_orig_colors`` and the theme-restore loop can't reach it —
         same situation as the plan cards, and handled the same way:
-        by rebuilding rather than recolouring in place.
+        by rebuilding rather than recoloring in place.
         """
         if getattr(self, "_update_banner", None) is None:
             return
@@ -6065,7 +6160,7 @@ class AstroApp:
 
     @staticmethod
     def _plain_release_notes(md):
-        """Flatten GitHub-flavoured Markdown release notes to readable text.
+        """Flatten GitHub-flavored Markdown release notes to readable text.
 
         Not a Markdown parser — just enough to stop headings, emphasis, and
         link syntax from showing up as punctuation noise in a Tk Text widget.
@@ -6119,7 +6214,7 @@ class AstroApp:
         notes_sb.config(command=notes.yview)
         notes.insert("1.0", self._plain_release_notes(info.get("notes")))
         notes.config(state="disabled")
-        # Text isn't a ttk widget, so it needs explicit theme colours.
+        # Text isn't a ttk widget, so it needs explicit theme colors.
         if getattr(self, "night_mode", False):
             notes.config(bg="#200000", fg="#cc0000", insertbackground="#cc0000")
         else:
@@ -6432,7 +6527,7 @@ class AstroApp:
     # ═══════════════════════════════════════════════════════════════════
 
     def _night_rig_accent(self, color):
-        """A rig accent colour for night mode: same hue (so plan cards still
+        """A rig accent color for night mode: same hue (so plan cards still
         match their timeline bars) at reduced brightness."""
         return self._dim_hex(color, 0.6)
 
@@ -6454,349 +6549,779 @@ class AstroApp:
         return color
 
     def _refresh_plan_tree(self):
-        """Repopulate the plan cards and update totals.
-
-        For multi-filter targets (consecutive rows with the same target_id),
-        the Start column shows a running cumulative offset so each filter
-        reflects its approximate actual start time rather than all sharing
-        the same target start time.
-        """
-        if not hasattr(self, "_plan_cards_inner"):
+        """Refresh everything that shows Tonight's Plan: the Inspector (for
+        the selected block), the dock totals and the Night Strip. Called
+        after every change to _plan_entries. Keeps the selection on a valid
+        row (first row if the old one is gone)."""
+        if not hasattr(self, "_insp_body"):
             return
-
-        # Toggle empty-state message
-        if hasattr(self, "_plan_empty_label"):
-            if self._plan_entries:
-                self._plan_empty_label.pack_forget()
-            elif not self._plan_empty_label.winfo_ismapped():
-                self._plan_empty_label.pack(before=self._plan_tree_frame, pady=(20, 10))
-
-        # Clear existing cards
-        for w in self._plan_cards_inner.winfo_children():
-            w.destroy()
-        self._plan_card_widgets = []
-
-        # Pre-compute per-row display start times using a running offset
-        display_starts = []
-        running_offset_h = 0.0
-        prev_group_key = None
-
-        for e in self._plan_entries:
-            base_str = e.get("start_time") or e.get("win_start") or ""
-            # Camera is part of the group key too — the same target/scope
-            # can carry two independent rigs (e.g. one camera on LRGB,
-            # another on SHO through the same telescope), and each rig's
-            # filters should get their own running offset, not share one.
-            group_key = (e["target_id"], e.get("scope", ""), e.get("camera", ""))
-
-            if group_key != prev_group_key:
-                running_offset_h = 0.0
-                prev_group_key = group_key
-
-            if base_str and running_offset_h > 0:
-                try:
-                    parts = base_str.split(":")
-                    base_h = int(parts[0]) + int(parts[1]) / 60.0
-                    disp_h = (base_h + running_offset_h) % 24.0
-                    disp_str = f"{int(disp_h):02d}:{int(round((disp_h % 1) * 60)):02d}"
-                except (ValueError, IndexError):
-                    disp_str = base_str
-            else:
-                disp_str = base_str or "—"
-
-            display_starts.append(disp_str)
-            running_offset_h += e.get("total_int_hrs", 0.0)
-
-        old_sel = self._plan_card_selected
-
-        # Equipment-line text wraps instead of overflowing the card: a long
-        # scope + camera name pair (e.g. "Radian Telescopes Raptor 61 f/5.6
-        # · ZWO ASI2600MM Pro") is easily wider than the whole plan rail on
-        # its own, and unlike the metrics grid this is a single Label, so a
-        # wraplength is all it takes.  380 = rightpane's fixed width; the
-        # rest backs out the scrollbar (15) and the card/content chrome
-        # (2px card padx *2, 3px accent bar, 8+10px content padx).
-        equip_wraplen = 380 - 15 - 4 - 3 - 18
-
-        for i, (e, start_str) in enumerate(zip(self._plan_entries, display_starts)):
-            is_selected = (i == old_sel)
-            border_col = "#38bdf8" if is_selected else "#1e2d3e"
-            # Accent bar identifies the target's rig (scope+camera) instead
-            # of selection now — selection is shown by the card border above
-            # (already a distinct blue highlight), so the two signals don't
-            # compete for the same bar.
-            accent_col = self._get_rig_accent_color(e.get("scope", ""), e.get("camera", ""))
-
-            card = tk.Frame(self._plan_cards_inner, bg="#131f2e",
-                            highlightthickness=1, highlightbackground=border_col)
-            card.pack(fill="x", padx=2, pady=2)
-
-            # Drag handle — its own child widget, same principle as the 🗑
-            # icon below: Tk delivers a click to whichever widget is
-            # directly under the cursor, so grabbing here never fires the
-            # card's click-to-select / double-click-to-open bindings, and
-            # dragging from anywhere else on the card still does nothing.
-            grip = tk.Label(card, text="⠿", bg="#131f2e", fg="#3a4a5c",
-                            font=("Helvetica", 11), cursor="fleur", width=2)
-            grip.pack(side="left", fill="y")
-            grip.bind("<Enter>", lambda e, w=grip: w.config(fg="#38bdf8", bg="#182636"))
-            grip.bind("<Leave>", lambda e, w=grip: w.config(fg="#3a4a5c", bg="#131f2e"))
-            grip.bind("<ButtonPress-1>", lambda e, ii=i: self._plan_drag_start(ii, e))
-            grip.bind("<B1-Motion>", self._plan_drag_motion)
-            grip.bind("<ButtonRelease-1>", self._plan_drag_end)
-            ToolTip(grip, "Drag to reorder.")
-
-            # Left accent — tagged with its rig colour so the night-mode
-            # recolour walker keeps it (dimmed) instead of painting it the
-            # background colour like every other plain Frame.
-            acc = tk.Frame(card, width=3,
-                           bg=self._night_rig_accent(accent_col)
-                           if getattr(self, "night_mode", False) else accent_col)
-            acc._lb_rig_accent = accent_col
-            acc.pack(side="left", fill="y")
-
-            content = tk.Frame(card, bg="#131f2e")
-            content.pack(side="left", fill="both", expand=True, padx=(8, 10), pady=5)
-
-            # Two lines instead of one — the name/filter/equipment (left)
-            # and the metrics grid (right) used to share a single row and
-            # would get squeezed or clipped once both sides' natural width
-            # exceeded the rightpane's fixed ~380px. Metrics now get their
-            # own full-width row below the name instead, indented to align
-            # under it (26px circle + 8px gap) rather than pinned to the
-            # right edge, so there's room to spread across the card's full
-            # width without competing against the name/common/filter text.
-            row = tk.Frame(content, bg="#131f2e")
-            row.pack(fill="x")
-            metrics_row = tk.Frame(content, bg="#131f2e")
-            metrics_row.pack(fill="x", pady=(4, 0))
-
-            # Number circle
-            circle_bg = "#38bdf8" if is_selected else "#2e4a63"
-            circle_fg = "#0e1a28" if is_selected else "#aaddff"
-            num_cv = tk.Canvas(row, width=26, height=26, bg="#131f2e", highlightthickness=0)
-            num_cv.pack(side="left", padx=(0, 8))
-            num_cv.create_oval(1, 1, 25, 25, fill=circle_bg, outline="")
-            num_cv.create_text(13, 13, text=str(i + 1), fill=circle_fg,
-                               font=("Helvetica", 10, "bold"))
-
-            # Per-card remove icon — top-right corner of the card's name
-            # row. Deliberately NOT passed to _bind_all()/_bind_plan_
-            # mousewheel below with the select/open handlers: it's a
-            # distinct child widget, so a click on it goes to this Label
-            # alone and never reaches the card's own click bindings (Tk
-            # dispatches a click to whichever widget is directly under the
-            # cursor — it does not also fire a parent's binding). That's
-            # what lets "click the card opens details, click the icon
-            # removes it" coexist with no extra plumbing.
-            remove_icon = tk.Label(row, text="🗑", bg="#131f2e", fg="#3a4a5c",
-                                   font=("Helvetica", 10), cursor="hand2", padx=4)
-            remove_icon.pack(side="right", anchor="n", padx=(4, 0))
-            remove_icon.bind("<Button-1>", lambda e, ii=i: self._plan_card_remove_click(ii))
-            remove_icon.bind("<Enter>", lambda e, w=remove_icon: w.config(fg="#ff6b66"))
-            remove_icon.bind("<Leave>", lambda e, w=remove_icon: w.config(fg="#3a4a5c"))
-            ToolTip(remove_icon, "Remove this target from\ntonight's plan.")
-
-            # Target + filter + equipment
-            info = tk.Frame(row, bg="#131f2e")
-            info.pack(side="left", fill="x", expand=True)
-
-            name_row = tk.Frame(info, bg="#131f2e")
-            name_row.pack(anchor="w")
-            tk.Label(name_row, text=e["target_id"], bg="#131f2e", fg="#ffffff",
-                     font=("Helvetica", 11, "bold")).pack(side="left", padx=(0, 5))
-            if e.get("common"):
-                tk.Label(name_row, text=e["common"], bg="#131f2e", fg="#7eb8d4",
-                         font=("Helvetica", 10)).pack(side="left", padx=(0, 5))
-            # Filter badge
-            filt = e.get("filter") or ""
-            if filt and filt != "—":
-                fb, ff = filter_colors(filt)
-                if fb:
-                    tk.Label(name_row, text=filt, bg=fb, fg=ff,
-                             font=("Helvetica", 8), padx=5, pady=0).pack(side="left")
-
-            # Equipment line
-            equip_parts = [p for p in [e.get("scope", ""), e.get("camera", "")] if p]
-            if equip_parts:
-                tk.Label(info, text="  ·  ".join(equip_parts), bg="#131f2e",
-                         fg=self._CARD_MUTED, font=("Helvetica", 9), justify="left",
-                         wraplength=equip_wraplen).pack(anchor="w", fill="x")
-
-            # Metrics — own row below the name, indented slightly rather
-            # than pinned right.  Kept close to the left edge (not aligned
-            # under the full circle+gap) and with tighter inter-column
-            # gaps than the old single-row layout so the widest realistic
-            # card (long common name + narrowband filter badge + long
-            # scope/camera names on line 1; six-column metrics on line 2)
-            # still fits inside the plan rail's ~380px fixed width even
-            # after the vertical scrollbar takes its share.
-            metrics = tk.Frame(metrics_row, bg="#131f2e")
-            metrics.pack(side="left", padx=(18, 0))
-
-            # Window
-            win_str = f"{e['win_start']}–{e['win_end']}" if e.get("win_start") else "—"
-            _alloc = e.get("allocated_hrs", 0)
-            win_col = "#4caf50" if _alloc >= 2 else ("#f59e0b" if _alloc >= 0.5 else "#556677")
-            tk.Label(metrics, text=win_str, bg="#131f2e", fg=win_col,
-                     font=("Helvetica", 10, "bold")).grid(row=0, column=0, padx=(0, 9))
-            tk.Label(metrics, text="window", bg="#131f2e", fg=self._CARD_MUTED,
-                     font=("Helvetica", 8)).grid(row=1, column=0, padx=(0, 9))
-
-            # Start
-            tk.Label(metrics, text=start_str, bg="#131f2e", fg="#ffffff",
-                     font=("Helvetica", 10)).grid(row=0, column=1, padx=(0, 8))
-            tk.Label(metrics, text="start", bg="#131f2e", fg=self._CARD_MUTED,
-                     font=("Helvetica", 8)).grid(row=1, column=1, padx=(0, 8))
-
-            # Sub-exp
-            tk.Label(metrics, text=f"{e['exp_s']}s", bg="#131f2e", fg="#f59e0b",
-                     font=("Helvetica", 10)).grid(row=0, column=2, padx=(0, 8))
-            tk.Label(metrics, text="sub", bg="#131f2e", fg=self._CARD_MUTED,
-                     font=("Helvetica", 8)).grid(row=1, column=2, padx=(0, 8))
-
-            # Alloc
-            tk.Label(metrics, text=f"{e['allocated_hrs']}h", bg="#131f2e", fg="#ffffff",
-                     font=("Helvetica", 10), width=4).grid(row=0, column=3, padx=(0, 6))
-            tk.Label(metrics, text="alloc", bg="#131f2e", fg=self._CARD_MUTED,
-                     font=("Helvetica", 8)).grid(row=1, column=3, padx=(0, 6))
-
-            # Subs
-            tk.Label(metrics, text=str(e["n_subs"]), bg="#131f2e", fg="#ffffff",
-                     font=("Helvetica", 10), width=3).grid(row=0, column=4, padx=(0, 6))
-            tk.Label(metrics, text="subs", bg="#131f2e", fg=self._CARD_MUTED,
-                     font=("Helvetica", 8)).grid(row=1, column=4, padx=(0, 6))
-
-            # Integration time
-            tk.Label(metrics, text=f"{e['total_int_hrs']:.2f}h", bg="#131f2e", fg="#38bdf8",
-                     font=("Helvetica", 10, "bold"), width=5).grid(row=0, column=5, padx=(0, 0))
-            tk.Label(metrics, text="integ", bg="#131f2e", fg=self._CARD_MUTED,
-                     font=("Helvetica", 8)).grid(row=1, column=5, padx=(0, 0))
-
-            self._plan_card_widgets.append(card)
-
-            # Click and double-click bindings
-            def _bind_all(widget, idx=i):
-                widget.bind("<Button-1>", lambda e, ii=idx: self._plan_card_click(ii))
-                widget.bind("<Double-1>", lambda e, ii=idx: self._plan_card_dblclick(ii))
-            _bind_all(card)
-            _bind_all(content)
-            _bind_all(row)
-            _bind_all(metrics_row)
-            _bind_all(info)
-            _bind_all(name_row)
-            _bind_all(metrics)
-            _bind_all(num_cv)
-            for child in name_row.winfo_children():
-                _bind_all(child)
-            for child in metrics.winfo_children():
-                _bind_all(child)
-
-            # Mousewheel bindings — must be applied to every descendant,
-            # otherwise the wheel stops working once cards cover the canvas.
-            self._bind_wheel(card, self._plan_cards_canvas, recursive=True)
-
-        # Restore selection
-        if old_sel is not None and old_sel < len(self._plan_entries):
-            self._plan_card_selected = old_sel
-        elif self._plan_entries:
-            self._plan_card_selected = 0
-        else:
+        sel = self._plan_card_selected
+        if not self._plan_entries:
             self._plan_card_selected = None
-
+        elif sel is None and getattr(self, "_insp_rig_changed", False):
+            pass                 # cleared by a rig change — see _insp_on_rig_change
+        elif sel is None or not (0 <= sel < len(self._plan_entries)):
+            self._plan_card_selected = 0
+        self._render_inspector()
         self._update_plan_totals()
         self._draw_queue_gantt()
-
-        # Newly created tk widgets have hardcoded day-mode colours.  When night
-        # mode is active, re-apply it so the fresh plan cards (and any
-        # widgets disturbed by update_idletasks()) are re-themed.
+        # Fresh widgets are built in day colors — re-theme them at night.
         if self.night_mode:
             self._apply_night_mode()
 
-    def _plan_card_click(self, idx):
-        """Single-click on a plan card — select it."""
-        old = self._plan_card_selected
-        self._plan_card_selected = idx
-        self._plan_card_update_highlight(old)
-        self._plan_card_update_highlight(idx)
+    def _selected_plan_group(self):
+        """(key, [row indices]) of the block holding the selected plan row,
+        or (None, []) — a block is one target on one rig, all its filters."""
+        i = self._plan_card_selected
+        if i is None or not (0 <= i < len(self._plan_entries)):
+            return None, []
+        e = self._plan_entries[i]
+        key = (e["target_id"], e.get("scope", ""), e.get("camera", ""))
+        rows = [j for j, r in enumerate(self._plan_entries)
+                if (r["target_id"], r.get("scope", ""), r.get("camera", "")) == key]
+        return key, rows
 
-    def _plan_card_remove_click(self, idx):
-        """Remove one specific card via its own corner icon, regardless of
-        whether that card happens to be the currently selected one — this
-        is the only removal path for a single entry."""
-        if idx is None or idx < 0 or idx >= len(self._plan_entries):
+    _INSP_SKY_W, _INSP_SKY_H = 352, 150
+
+    def _catalog_target(self, target_id):
+        """Catalog record for a plan target id (or None)."""
+        key = (target_id or "").replace(" ", "").upper()
+        return self.targets.get(key) or self.common_names_map.get(key)
+
+    def _insp_block_on_chips(self):
+        """True when the selected block is on the rig the chips show now
+        (scope, camera and reducer), or nothing is selected."""
+        key, rows = self._selected_plan_group()
+        if not rows:
+            return True
+        e = self._plan_entries[rows[0]]
+        return (e.get("scope") == self.scope_choice.get()
+                and e.get("camera") == self.camera_choice.get()
+                and self._same_reducer(e.get("reduction"), self.reduction_factor.get()))
+
+    def _insp_on_rig_change(self):
+        """Rig chips changed: clear the Inspector when its block isn't on the
+        new rig (⌖ Frame switches to the block's own rig, so it never
+        clears). Unsaved edits wait for Update plan / Esc."""
+        if not hasattr(self, "_insp_body"):
             return
-        sel = self._plan_card_selected
-        removed_id = self._plan_entries[idx]["target_id"]
-        del self._plan_entries[idx]
-        if sel is not None:
-            if sel == idx:
-                self._plan_card_selected = (min(idx, len(self._plan_entries) - 1)
-                                            if self._plan_entries else None)
-            elif sel > idx:
-                self._plan_card_selected = sel - 1
+        key, rows = self._selected_plan_group()
+        if not rows:
+            if getattr(self, "_insp_rig_changed", False):
+                self._refresh_plan_tree()        # same empty state, new rig's picks
+            return
+        if self._insp_block_on_chips():
+            self._insp_pending_clear = False
+            return
+        if getattr(self, "_insp_draft", None):
+            self._insp_pending_clear = True       # cleared once applied or discarded
+            return
+        self._plan_card_selected = None
+        self._insp_rig_changed = True
         self._refresh_plan_tree()
-        # Drop the browsing-grid pin too (if this was its last plan entry),
-        # and re-scan so a now-unpinned target that no longer matches the
-        # active filters disappears immediately instead of lingering.
-        self._unmark_grid_touched_if_unplanned(removed_id)
-        self._refresh_visible_grid()
 
-    def _plan_card_dblclick(self, idx):
-        """Double-click on a plan card — select and open edit dialog."""
-        self._plan_card_click(idx)
-        self._plan_load_target(None)
+    def _insp_chip_rig_label(self):
+        """The active rig's name, or scope · camera · reducer when unsaved."""
+        name = self.rig_choice.get() if hasattr(self, "rig_choice") else ""
+        if name and name != "Custom…":
+            return name
+        return " · ".join(x for x in (self.scope_choice.get(), self.camera_choice.get(),
+                                      self.reduction_factor.get()) if x)
 
-    def _plan_card_update_highlight(self, idx):
-        """Update the visual highlight state of a single plan card."""
-        if idx is None or idx >= len(self._plan_card_widgets):
+    def _insp_render_rig_picks(self, body, BG):
+        """Option B empty state after a rig change: what's already planned on
+        the new rig, one click each to inspect."""
+        nm = self.night_mode
+        scope, cam = self.scope_choice.get(), self.camera_choice.get()
+        red = self.reduction_factor.get()
+        t_bg, t_fg, t_edge = (("#1a0000", "#cc0000", "#661111") if nm
+                              else ("#2e2208", "#fbbf24", "#7a5a12"))
+        tag = tk.Label(body, text=f"⚙ Rig changed · {self._insp_chip_rig_label()}",
+                       bg=t_bg, fg=t_fg, font=("Helvetica", 10), wraplength=300,
+                       justify="center", padx=12, pady=4, highlightthickness=1,
+                       highlightbackground=t_edge, highlightcolor=t_edge)
+        tag.pack(pady=(26, 18))
+        tk.Label(body, text="ON THIS RIG TONIGHT", bg=BG, fg="#7f97ad",
+                 font=("Helvetica", 8, "bold")).pack(anchor="w")
+        on_rig, elsewhere = [], []
+        seen = set()
+        for i, e in enumerate(self._plan_entries):
+            k = (e["target_id"], e.get("scope", ""), e.get("camera", ""))
+            if k in seen or e.get("scope") != scope or e.get("camera") != cam:
+                continue
+            seen.add(k)
+            rows = [j for j, r in enumerate(self._plan_entries)
+                    if (r["target_id"], r.get("scope", ""), r.get("camera", "")) == k]
+            if self._same_reducer(e.get("reduction"), red):
+                on_rig.append((i, rows))
+            else:
+                elsewhere.append(e)
+        accent = self._get_rig_accent_color(scope, cam)
+        for i, rows in on_rig:
+            e = self._plan_entries[i]
+            alloc = sum(self._plan_entries[j].get("allocated_hrs") or 0.0 for j in rows)
+            st_h = self._parse_h(e.get("start_time") or e.get("win_start"))
+            when = (f"{_fmt_hm(st_h)}–{_fmt_hm(st_h + alloc)}" if st_h is not None
+                    else "not up tonight")
+            n = len(rows)
+            card = tk.Frame(body, bg="#132235", highlightthickness=1,
+                            highlightbackground="#23384f", cursor="hand2")
+            card.pack(fill="x", pady=(6, 0))
+            tk.Frame(card, bg=accent, width=3).pack(side="left", fill="y")
+            name = tk.Label(card, text=e["target_id"], bg="#132235", fg="#e6edf5",
+                            font=("Helvetica", 11), padx=8, pady=6)
+            name.pack(side="left")
+            info = tk.Label(card, text=f"{when} · {n} filter{'s' if n != 1 else ''}",
+                            bg="#132235", fg="#8ea3b8", font=("Helvetica", 9), padx=8)
+            info.pack(side="right")
+            for w in (card, name, info):
+                w.bind("<Button-1>", lambda ev, j=i: self._insp_pick_block(j))
+                w.bind("<Enter>", lambda ev, c=card: c.config(highlightbackground="#38bdf8"))
+                w.bind("<Leave>", lambda ev, c=card: c.config(highlightbackground="#23384f"))
+        if not on_rig:
+            tk.Label(body, text="Nothing planned on this rig yet.", bg=BG, fg="#556677",
+                     font=("Helvetica", 10)).pack(anchor="w", pady=(6, 0))
+        if elsewhere:
+            names = [e["target_id"] for e in elsewhere[:3]]
+            more = "…" if len(elsewhere) > 3 else ""
+            reds = {self._red_str(e.get("reduction")) for e in elsewhere}
+            at = f" at {reds.pop()}" if len(reds) == 1 else " at another reducer"
+            verb, them = ("is", "it") if len(elsewhere) == 1 else ("are", "them")
+            tk.Label(body, text=f"{', '.join(names)}{more} {verb} planned{at} — ＋ moves {them} here.",
+                     bg=BG, fg="#556677", font=("Helvetica", 9), wraplength=330,
+                     justify="left").pack(anchor="w", pady=(10, 0))
+
+    def _insp_pick_block(self, row):
+        """Select a block from the rig-changed picks."""
+        self._insp_rig_changed = False
+        self._plan_card_selected = row
+        self._refresh_plan_tree()
+
+    def _render_inspector(self):
+        """Rebuild the Inspector for the selected block (Option A): header,
+        sky strip, readout, editable acquisition table (total integration on
+        its heading line) and Frame · Remove · Update plan. A draft of unsaved edits survives a
+        rebuild while the same block stays selected."""
+        body = self._insp_body
+        for w in body.winfo_children():
+            w.destroy()
+        self._insp_sky = None
+        self._insp_rows = []
+        BG, MUTED = "#0e1a28", self._CARD_MUTED
+        if getattr(self, "_insp_pending_clear", False) and not getattr(self, "_insp_draft", None):
+            # A rig change arrived while edits were unsaved; they're now
+            # applied or discarded, so clear as the change asked.
+            self._insp_pending_clear = False
+            if not self._insp_block_on_chips():
+                self._plan_card_selected = None
+                self._insp_rig_changed = True
+        if not self._plan_entries:
+            self._insp_draft = None
+            tk.Label(body, text="No targets in tonight's plan yet.\n\n"
+                                "Add targets from the grid with their ＋\n"
+                                "button, or frame one first.",
+                     bg=BG, fg="#556677", font=("Helvetica", 11), justify="center").pack(pady=(40, 0))
             return
-        card = self._plan_card_widgets[idx]
-        is_selected = (idx == self._plan_card_selected)
-        border_col = "#38bdf8" if is_selected else "#1e2d3e"
-        circle_bg = "#38bdf8" if is_selected else "#2e4a63"
-        circle_fg = "#0e1a28" if is_selected else "#aaddff"
+        key, rows = self._selected_plan_group()
+        if not rows:
+            self._insp_draft = None
+            if getattr(self, "_insp_rig_changed", False):
+                self._insp_render_rig_picks(body, BG)
+                return
+            tk.Label(body, text="Click a block on the Night Strip\nto see it here.",
+                     bg=BG, fg="#556677", font=("Helvetica", 11), justify="center").pack(pady=(40, 0))
+            return
+        self._insp_rig_changed = False
+        draft = getattr(self, "_insp_draft", None)
+        if not draft or draft.get("key") != key or len(draft.get("sub", [])) != len(rows):
+            draft = self._insp_draft = None
+        self._insp_key = key
+        first = self._plan_entries[rows[0]]
+        accent = self._get_rig_accent_color(first.get("scope", ""), first.get("camera", ""))
+
+        # Name + rig
+        name_row = tk.Frame(body, bg=BG)
+        name_row.pack(fill="x")
+        tk.Label(name_row, text=first["target_id"], bg=BG, fg="#ffffff",
+                 font=("Helvetica", 14, "bold")).pack(side="left")
+        if first.get("common"):
+            tk.Label(name_row, text=first["common"], bg=BG, fg="#7eb8d4",
+                     font=("Helvetica", 9)).pack(side="left", padx=(8, 0))
+        rig_row = tk.Frame(body, bg=BG)
+        rig_row.pack(fill="x", pady=(1, 5))
+        acc = tk.Frame(rig_row, width=3, height=13,
+                       bg=self._night_rig_accent(accent) if self.night_mode else accent)
+        acc._lb_rig_accent = accent
+        acc.pack(side="left", padx=(0, 6))
+        rig_txt = "  ·  ".join(p for p in (first.get("scope", ""), first.get("camera", "")) if p)
+        tk.Label(rig_row, text=rig_txt, bg=BG, fg=MUTED, font=("Helvetica", 8)).pack(side="left")
+
+        # Sky strip — starts at full height; _insp_fit shrinks it to the
+        # room the panel actually has once everything else is laid out.
+        sky = tk.Canvas(body, width=self._INSP_SKY_W, height=self._INSP_SKY_H, bg="black",
+                        highlightthickness=0)
+        sky.pack(anchor="w")
+        self._insp_sky = sky
+        self._insp_draw_sky()
+
+        self._insp_readout_lbl = tk.Label(body, text=self._insp_readout(first), bg=BG, fg="#9fb3c8",
+                                          font=("Helvetica", 9), anchor="w")
+        self._insp_readout_lbl.pack(fill="x", pady=(3, 0))
+        tk.Label(body, text=self._insp_facts(first, rows), bg=BG, fg=MUTED,
+                 font=("Helvetica", 8), anchor="w").pack(fill="x")
+
+        # Acquisition table
+        cap = tk.Frame(body, bg=BG)
+        cap.pack(fill="x", pady=(6, 1))
+        cam = self.data["cameras"].get(first.get("camera"), {})
+        set_name = "Color" if cam.get("is_color", True) else (first.get("filter_mode") or "")
+        tk.Label(cap, text=f"ACQUISITION · {set_name.upper()}" if set_name else "ACQUISITION",
+                 bg=BG, fg="#7eb8d4", font=("Helvetica", 8, "bold")).pack(side="left")
+        self._insp_dirty_lbl = tk.Label(cap, text="", bg=BG, fg="#fbbf24", font=("Helvetica", 8))
+        self._insp_dirty_lbl.pack(side="left", padx=(6, 0))
+        self._insp_total_lbl = tk.Label(cap, text="", bg=BG, fg="#38bdf8", font=("Helvetica", 8, "bold"))
+        self._insp_total_lbl.pack(side="right")
+
+        # Column headings stay put above the scroll area; the rows scroll
+        # (a whole row per step) when the list is longer than the room
+        # left after the sky strip — see _insp_fit.
+        COLS = self._INSP_COLS
+        head = tk.Frame(body, bg=BG)
+        head.pack(fill="x")
+        for c, h in enumerate(("Filter", "Sub (s)", "Subs", "Hours", "Integ")):
+            head.grid_columnconfigure(c, minsize=COLS[c])
+            tk.Label(head, text=h, bg=BG, fg=MUTED, font=("Helvetica", 8)).grid(row=0, column=c, sticky="w")
+        tbl_wrap = tk.Frame(body, bg=BG)
+        tbl_cv = tk.Canvas(tbl_wrap, bg=BG, highlightthickness=0, height=10,
+                           yscrollincrement=self._INSP_ROW_H)
+        tbl_sb = ttk.Scrollbar(tbl_wrap, orient="vertical", command=tbl_cv.yview)
+        tbl_cv.configure(yscrollcommand=tbl_sb.set)
+        table = tk.Frame(tbl_cv, bg=BG)
+        tbl_win = tbl_cv.create_window((0, 0), window=table, anchor="nw")
+        table.bind("<Configure>", lambda e, c=tbl_cv: c.configure(scrollregion=c.bbox("all")))
+        # the rows span the whole scroll area, so its own background never shows
+        tbl_cv.bind("<Configure>", lambda e, c=tbl_cv, w=tbl_win: c.itemconfig(w, width=e.width))
+        tbl_cv.pack(side="left", fill="both", expand=True)
+        self._insp_tbl = (tbl_wrap, tbl_cv, tbl_sb, table)
+        for c, w in enumerate(COLS):
+            table.grid_columnconfigure(c, minsize=w)
+        for r, j in enumerate(rows, start=1):
+            table.grid_rowconfigure(r - 1, minsize=self._INSP_ROW_H)
+            e = self._plan_entries[j]
+            filt = e.get("filter") or ("Color" if cam.get("is_color", True) else "—")
+            fb, ff = filter_colors(filt) if filt not in ("—", "Color") else (None, None)
+            tk.Label(table, text=filt, bg=fb or BG, fg=ff or "#ffffff",
+                     font=("Helvetica", 9), padx=4).grid(row=r - 1, column=0, sticky="w")
+            sub_v = tk.StringVar(value=draft["sub"][r - 1] if draft else f"{e['exp_s']:g}")
+            hrs_v = tk.StringVar(value=draft["hrs"][r - 1] if draft else f"{e['allocated_hrs']:.2f}")
+            ents = []
+            for col, var in ((1, sub_v), (3, hrs_v)):
+                en = tk.Entry(table, textvariable=var, width=6, font=("Helvetica", 9),
+                              bg="#0a131f", fg="#ffffff", insertbackground="#ffffff",
+                              relief="flat", highlightthickness=1, highlightbackground="#2e4a63",
+                              highlightcolor="#38bdf8", justify="right")
+                en.grid(row=r - 1, column=col, sticky="w")
+                en.bind("<Return>", lambda ev: self._insp_apply())
+                en.bind("<Escape>", lambda ev: self._insp_discard())
+                en.bind("<FocusIn>", lambda ev, w=en: self._insp_scroll_to(w))
+                ents.append(en)
+            subs_l = tk.Label(table, text="", bg=BG, fg="#ffffff", font=("Helvetica", 10), width=4, anchor="w")
+            subs_l.grid(row=r - 1, column=2, sticky="w")
+            integ_l = tk.Label(table, text="", bg=BG, fg="#38bdf8", font=("Helvetica", 10), width=6, anchor="w")
+            integ_l.grid(row=r - 1, column=4, sticky="w")
+            self._insp_rows.append(dict(row=j, sub=sub_v, hrs=hrs_v, sub_en=ents[0], hrs_en=ents[1],
+                                        subs=subs_l, integ=integ_l))
+            sub_v.trace_add("write", lambda *a, k=r - 1: self._insp_edited(k, "sub"))
+            hrs_v.trace_add("write", lambda *a, k=r - 1: self._insp_edited(k, "hrs"))
+
+        # Actions — Frame · Remove on the left (swapped for the "match the
+        # other filters?" offer while it's showing, so it costs no height),
+        # Update plan on the right.
+        acts = tk.Frame(body, bg=BG)
+        # packed ahead of everything else so the buttons keep their space
+        # even if a long filter list makes the panel tight
+        acts.pack(fill="x", side="bottom", pady=(8, 0), before=name_row)
+        tbl_wrap.pack(fill="both", expand=True)
+        self._bind_wheel(table, tbl_cv, recursive=True)
+        self._bind_wheel(tbl_cv, tbl_cv)
+        self._insp_update_btn = tk.Label(acts, text="Update plan", font=("Helvetica", 10, "bold"),
+                                         padx=12, pady=5, highlightthickness=1)
+        self._insp_update_btn.pack(side="right")
+        acts_main = tk.Frame(acts, bg=BG)
+        acts_main.pack(side="left", fill="x", expand=True)
+        self._insp_acts_main = acts_main
+        for text, cmd, kind, tip in (
+                ("⌖ Frame", self._inspector_frame, "normal",
+                 "Open the Frame dialog for this target on this block's rig\n"
+                 "(it becomes the active rig) to change its framing."),
+                ("🗑 Remove", self._inspector_remove, "danger",
+                 "Remove this target (all its filters on this rig)\n"
+                 "from tonight's plan. Undo puts it back.")):
+            self._dock_button(acts_main, text, cmd, kind, tip).pack_configure(side="left", padx=(0, 6))
+        self._insp_offer = None
+        offer = tk.Frame(acts, bg=BG)
+        self._insp_offer_frame = offer
+        self._insp_offer_lbl = tk.Label(offer, text="", bg=BG, fg="#fbbf24", font=("Helvetica", 9),
+                                        wraplength=150, justify="left")   # wraps, so ✕ stays visible
+        self._insp_offer_lbl.pack(side="left")
+        self._insp_offer_tip = ToolTip(self._insp_offer_lbl, "")
+        m = tk.Label(offer, text="Match", bg="#38bdf8", fg="#04202e", font=("Helvetica", 9, "bold"),
+                     padx=9, pady=3, cursor="hand2")
+        m.pack(side="left", padx=(6, 2))
+        m.bind("<Button-1>", lambda ev: self._insp_match())
+        x = tk.Label(offer, text="✕", bg=BG, fg=MUTED, font=("Helvetica", 9), cursor="hand2", padx=4)
+        x.pack(side="left")
+        x.bind("<Button-1>", lambda ev: self._insp_dismiss_offer())
+        ToolTip(x, "Keep the other filters as they are")
+        self._insp_update_btn.bind("<Button-1>", lambda ev: self._insp_apply())
+        ToolTip(self._insp_update_btn, "Apply the edited sub-exposures and hours\n"
+                                       "(Enter). Esc discards them. Undo reverses it.")
+        if draft:
+            self._insp_offer = draft.get("offer")    # a pending "match?" survives a rebuild
+        self._insp_recalc()
+        self.root.after_idle(self._insp_fit)
+
+    _INSP_SKY_MIN = 90
+    _INSP_ROW_H = 26                       # one filter row (scroll step)
+    _INSP_COLS = (54, 64, 42, 64, 60)      # column widths, headings and rows alike
+
+    def _insp_fit(self, event=None):
+        """Share the panel's height between the sky strip and the filter
+        table: the table gets its full height when there's room, the sky
+        strip keeps at least _INSP_SKY_MIN px, and a filter list longer
+        than what's left scrolls (scrollbar appears). The buttons are packed
+        at the bottom and always stay visible."""
+        cv = getattr(self, "_insp_sky", None)
+        body = getattr(self, "_insp_body", None)
+        tbl = getattr(self, "_insp_tbl", None)
+        if cv is None or body is None or tbl is None or not self._widget_alive(cv):
+            return
+        wrap, tcv, sb, table = tbl
+        body.update_idletasks()
+        avail = body.winfo_height()
+        if avail <= 1:
+            return
+        sky_now = int(float(cv.cget("height")))
+        view_now = int(float(tcv.cget("height")))
+        fixed = body.winfo_reqheight() - sky_now - view_now    # everything else
+        room = avail - fixed                                   # sky + table view
+        need = table.winfo_reqheight()
+        R = self._INSP_ROW_H
+        if room >= self._INSP_SKY_H + need:
+            sky, view = self._INSP_SKY_H, need
+        else:
+            sky = max(self._INSP_SKY_MIN, room - need)
+            view = max(R, (room - sky) // R * R)    # whole rows only
+            sky = max(self._INSP_SKY_MIN, room - view)
+        if (sky, view) != (sky_now, view_now):
+            cv.config(height=sky)
+            tcv.config(height=view)
+            if sky != sky_now:
+                self._insp_draw_sky()
+        if need > view:
+            if not sb.winfo_ismapped():
+                sb.pack(side="right", fill="y", before=tcv)
+        elif sb.winfo_ismapped():
+            sb.pack_forget()
+            tcv.yview_moveto(0)
+
+    def _insp_scroll_to(self, widget):
+        """Scroll the filter table so a focused cell (e.g. via Tab) is visible."""
+        tbl = getattr(self, "_insp_tbl", None)
+        if tbl is None:
+            return
+        wrap, tcv, sb, table = tbl
+        R = self._INSP_ROW_H
+        rows_visible = max(1, tcv.winfo_height() // R)
+        if table.winfo_reqheight() <= tcv.winfo_height():
+            return
+        row = int(widget.grid_info().get("row", 0))
+        first = int(round(tcv.canvasy(0) / R))
+        if row < first:
+            tcv.yview_scroll(row - first, "units")
+        elif row >= first + rows_visible:
+            tcv.yview_scroll(row - first - rows_visible + 1, "units")
+
+    # ── Inspector: sky strip ──────────────────────────────────────────
+    def _insp_framing(self, e):
+        """(fov, pa, center_ra, center_dec) of a plan row's framing."""
+        fov = self._rig_fov(e.get("scope"), e.get("camera"), e.get("reduction"))
+        pa = float(e.get("rotation_angle") or 0.0) % 360.0
+        ra = e.get("framed_ra_deg")
+        dec = e.get("framed_dec_deg")
+        if ra is None or dec is None:
+            ra, dec = e.get("ra_deg", 0.0), e.get("dec_deg", 0.0)
+        return fov, pa, float(ra), float(dec)
+
+    def _insp_draw_sky(self):
+        """Draw the sky strip for the selected block: DSS cutout when cached
+        (else start the download and show the drawn view), the target
+        outline at its catalog angle and the sensor frame at the block's
+        saved angle. Safe to call again any time (night toggle, download
+        landing)."""
+        cv = getattr(self, "_insp_sky", None)
+        if cv is None or not self._widget_alive(cv):
+            return
+        key, rows = self._selected_plan_group()
+        if not rows:
+            return
+        e = self._plan_entries[rows[0]]
+        nm = self.night_mode
+        W, H = self._INSP_SKY_W, int(float(cv.cget("height")))
+        cv.delete("all")
+        cv.configure(bg="#0b0000" if nm else "black")
+        fov, pa, ra_f, dec_f = self._insp_framing(e)
+        if not fov:
+            cv.create_text(W / 2, H / 2, text="This block's rig isn't in your equipment",
+                           fill="#661111" if nm else "#8ea3b8", font=("Helvetica", 9))
+            return
+        fw, fh = fov
+        a = math.radians(pa)
+        bw = abs(fw * math.cos(a)) + abs(fh * math.sin(a))
+        bh = abs(fw * math.sin(a)) + abs(fh * math.cos(a))
+        ppd = min(W * 0.86 / max(bw, 1e-6), H * 0.86 / max(bh, 1e-6))
+        size_deg = round(W / ppd * 1.02, 3)
+        ckey = (round(ra_f % 360.0, 4), round(dec_f, 4), size_deg)
+        cache = self.__dict__.setdefault("_insp_img_cache", {})
+        failed = self.__dict__.setdefault("_insp_img_failed", set())
+        inflight = self.__dict__.setdefault("_insp_img_inflight", set())
+        img = cache.get(ckey)
+        status = ""
+        if img is not None:
+            ppx = img.size[0] / size_deg
+            cw, ch = W / ppd * ppx, H / ppd * ppx
+            cx0, cy0 = img.size[0] / 2.0, img.size[1] / 2.0
+            crop = img.crop((cx0 - cw / 2, cy0 - ch / 2, cx0 + cw / 2, cy0 + ch / 2)).resize(
+                (W, H), Image.Resampling.LANCZOS)
+            if nm:
+                crop = self._night_sky_image(crop)
+            self._insp_photo = ImageTk.PhotoImage(crop)
+            cv.create_image(0, 0, image=self._insp_photo, anchor="nw")
+        elif ckey in failed:
+            status = "sky image unavailable — drawn view"
+        else:
+            status = "loading sky image…"
+            if ckey not in inflight:
+                self._insp_fetch(ckey, ra_f % 360.0, dec_f, size_deg)
+        cx, cy = W / 2.0, H / 2.0
+        # target outline, offset from the frame center if the frame was moved
+        t = self._catalog_target(e["target_id"])
+        if t and t.get("size_maj"):
+            d_e = ((t["ra_deg"] - ra_f + 540.0) % 360.0 - 180.0) * math.cos(math.radians(dec_f))
+            d_n = t["dec_deg"] - dec_f
+            tx, ty = cx - d_e * ppd, cy - d_n * ppd
+            maj = t["size_maj"] / 60.0 * ppd
+            mn = (t.get("size_min") or t["size_maj"]) / 60.0 * ppd
+            cv.create_polygon(ellipse_points(tx, ty, maj, mn, t.get("pos_ang")),
+                              outline="#992211" if nm else "#67e8f9", fill="", width=1, smooth=True)
+        # sensor frame at the block's PA, in the rig's color
+        acc = self._get_rig_accent_color(e.get("scope", ""), e.get("camera", ""))
+        col = self._night_rig_accent(acc) if nm else acc
+        s_a = math.radians(-pa)
+        ca, sa = math.cos(s_a), math.sin(s_a)
+        rw, rh = fw * ppd / 2.0, fh * ppd / 2.0
+        pts = []
+        for dx, dy in ((-rw, -rh), (rw, -rh), (rw, rh), (-rw, rh)):
+            pts += [cx + dx * ca - dy * sa, cy + dx * sa + dy * ca]
+        cv.create_polygon(pts, outline=col, fill="", width=2, dash=(6, 3))
+        cv.create_text(6, 4, anchor="nw", text="N↑ E←", fill="#661111" if nm else "#8ea3b8",
+                       font=("Helvetica", 8))
+        if status:
+            st = cv.create_text(W - 6, H - 4, anchor="se", text=status,
+                                fill="#661111" if nm else "#8ea3b8", font=("Helvetica", 8))
+            x0, y0, x1, y1 = cv.bbox(st)
+            cv.tag_lower(cv.create_rectangle(x0 - 4, y0 - 1, x1 + 3, y1 + 1, outline="",
+                                             fill="#0b0000" if nm else "black"), st)
+
+    def _insp_fetch(self, ckey, ra, dec, size_deg):
+        """Download the sky strip's DSS cutout in the background."""
+        self._insp_img_inflight.add(ckey)
+
+        def ok(img, deg, ckey=ckey):
+            self._insp_img_inflight.discard(ckey)
+            cache = self._insp_img_cache
+            cache[ckey] = img
+            while len(cache) > 16:
+                cache.pop(next(iter(cache)))
+            self._insp_draw_sky()
+
+        def fail(ckey=ckey):
+            self._insp_img_inflight.discard(ckey)
+            self._insp_img_failed.add(ckey)
+            self._insp_draw_sky()
+
+        threading.Thread(target=self._fetch_dss_lane,
+                         args=({"id": "inspector", "ra_deg": ra, "dec_deg": dec},
+                               [(size_deg, 30)], ok, fail), daemon=True).start()
+
+    def _insp_readout(self, e):
+        """PA · span · image scale · field for a plan row."""
+        fov, pa, _, _ = self._insp_framing(e)
+        parts = [f"PA {pa:.1f}°"]
+        t = self._catalog_target(e["target_id"])
+        if fov and t:
+            parts.append(f"span {self._target_framing(t, *fov)['span_pct']:.0f}%")
+        scope = self.data.get("scopes", {}).get(e.get("scope"), {})
+        cam = self.data.get("cameras", {}).get(e.get("camera"), {})
         try:
-            card.configure(highlightbackground=border_col)
-            # Note: the accent bar (children[0]) is intentionally left
-            # untouched here — it always shows the card's rig color now,
-            # not selection state, so selection is signaled by the border
-            # (above) and the number circle (below) only.
-            children = card.winfo_children()
-            # Content is always the LAST child, regardless of how many
-            # fixed-width strips (grip, accent bar) precede it — it's the
-            # only child packed with expand=True, so it settles wherever
-            # the others leave it, but it's created last and Tk's
-            # winfo_children() preserves creation order.
-            content = children[-1] if children else None
-            if content:
-                top_row = content.winfo_children()[0] if content.winfo_children() else None
-                if top_row:
-                    for w in top_row.winfo_children():
-                        if isinstance(w, tk.Canvas) and w.winfo_reqwidth() <= 28:
-                            w.delete("all")
-                            w.create_oval(1, 1, 25, 25, fill=circle_bg, outline="")
-                            w.create_text(13, 13, text=str(idx + 1), fill=circle_fg,
-                                          font=("Helvetica", 10, "bold"))
-                            break
-        except Exception:
+            eff_fl = float(scope.get("native_fl")) * self._red_float(e.get("reduction"))
+            parts.append(f"{float(cam.get('pixel_size')) / eff_fl * 206.265:.2f}″/px")
+        except (TypeError, ValueError, ZeroDivisionError):
             pass
+        if fov:
+            parts.append(f"{fov[0]:.1f}°×{fov[1]:.1f}°")
+        return " · ".join(parts)
+
+    def _insp_facts(self, first, rows):
+        """Booked · window · peak line for the selected block."""
+        alloc = sum(self._plan_entries[j].get("allocated_hrs") or 0.0 for j in rows)
+        st_h = self._parse_h(first.get("start_time") or first.get("win_start"))
+        bits = []
+        if first.get("win_start") and st_h is not None:
+            bits.append(f"Booked {_fmt_hm(st_h)}–{_fmt_hm(st_h + alloc)}")
+            bits.append(f"window {first['win_start']}–{first['win_end']}")
+        else:
+            bits.append("Not up in the dark tonight")
+        lat, lon = self._get_saved_location()
+        if lon is not None:
+            try:
+                tr = _calc_transit_time(first.get("ra_deg", 0.0), lon)
+                bits.append(f"peak {tr} at {max(0.0, 90.0 - abs(lat - (first.get('dec_deg') or 0.0))):.0f}°")
+            except Exception:      # noqa: BLE001 — a missing fact, not an error
+                pass
+        return "  ·  ".join(bits)
+
+    # ── Inspector: editable table ─────────────────────────────────────
+    @staticmethod
+    def _insp_subs(sub_s, hrs):
+        """(subs, integration hours) for a sub-exposure and allocated hours."""
+        n = int(round(hrs * 3600.0 / sub_s, 6))
+        return n, round(n * sub_s / 3600.0, 2)
+
+    def _insp_values(self):
+        """[(sub, hrs) or None per row] from the Inspector's entries."""
+        out = []
+        for r in getattr(self, "_insp_rows", []):
+            try:
+                sub = float(r["sub"].get())
+                hrs = float(r["hrs"].get())
+                out.append((sub, hrs) if sub > 0 and 0 <= hrs <= 24 else None)
+            except ValueError:
+                out.append(None)
+        return out
+
+    def _insp_recalc(self):
+        """Live update of Subs / Integ, the total integration, the unsaved
+        mark and the Update button after any edit."""
+        rows = getattr(self, "_insp_rows", [])
+        if not rows or not self._widget_alive(rows[0]["subs"]):
+            return
+        nm = self.night_mode
+        vals = self._insp_values()
+        dirty = False
+        for r, v in zip(rows, vals):
+            e = self._plan_entries[r["row"]]
+            bad = "#ff4444" if nm else "#f87171"
+            ok_edge = "#4a1010" if nm else "#2e4a63"
+            if v is None:
+                r["subs"].config(text="—")
+                r["integ"].config(text="—")
+                for en in (r["sub_en"], r["hrs_en"]):
+                    en.config(highlightbackground=bad)
+                dirty = True
+                continue
+            sub, hrs = v
+            n, integ = self._insp_subs(sub, hrs)
+            r["subs"].config(text=str(n))
+            r["integ"].config(text=f"{integ:.2f}h")
+            for en in (r["sub_en"], r["hrs_en"]):
+                en.config(highlightbackground=ok_edge)
+            if abs(sub - float(e.get("exp_s") or 0)) > 1e-6 or \
+                    abs(hrs - float(e.get("allocated_hrs") or 0)) > 0.005:
+                dirty = True
+        valid = all(v is not None for v in vals)
+        integ_total = sum(self._insp_subs(*v)[1] for v in vals if v is not None)
+        self._insp_total_lbl.config(text=f"{integ_total:.2f} h integration" if valid else "—")
+        self._insp_dirty_lbl.config(
+            text=("● check values" if not valid else "● unsaved" if dirty else ""))
+        if dirty:
+            self._insp_draft = {"key": self._insp_key,
+                                "sub": [r["sub"].get() for r in rows],
+                                "hrs": [r["hrs"].get() for r in rows],
+                                "offer": getattr(self, "_insp_offer", None)}
+        else:
+            self._insp_draft = None
+        self._insp_update_offer(vals)
+        enabled = dirty and valid
+        btn = self._insp_update_btn
+        btn._lb_enabled = enabled
+        if nm:
+            btn.config(bg="#3a0000" if enabled else "#1a0000", fg="#ff5555" if enabled else "#552222",
+                       highlightbackground="#771212" if enabled else "#2a0808",
+                       cursor="hand2" if enabled else "")
+        else:
+            btn.config(bg="#38bdf8" if enabled else "#132235", fg="#04202e" if enabled else "#4b6a85",
+                       highlightbackground="#38bdf8" if enabled else "#23384f",
+                       cursor="hand2" if enabled else "")
+
+    def _insp_edited(self, k, field):
+        """A Sub or Hours cell changed — remember which, for the "match the
+        other filters?" offer (not for changes the Inspector makes itself)."""
+        if not getattr(self, "_insp_suppress", False):
+            self._insp_offer = (k, field)
+        self._insp_recalc()
+
+    def _insp_match_group(self, e):
+        """Which filters a plan row matches against: its filter set plus,
+        when that set lists the member's type, LRGB vs narrowband — so a
+        mixed set never offers to copy Ha's subs onto Lum."""
+        fm = e.get("filter_mode") or ""
+        fs = self.data.get("filter_sets", {}).get(fm) or {}
+        name = e.get("filter") or ""
+        kind = next((m.get("type") for m in fs.get("members", [])
+                     if m.get("name") == name), None)
+        return fm, kind
+
+    def _insp_update_offer(self, vals):
+        """Show "1.50 h on the other 2 filters? Match ✕" in place of the
+        Frame · Remove buttons when the cell just edited differs from other filters
+        in the same filter set (the old edit dialog's "match across
+        filters" question). Matching hours keeps each filter's own
+        sub-exposure, and vice versa; another set on the same rig (LRGB
+        beside SHO), or the other type in a mixed set, is never touched."""
+        frame = getattr(self, "_insp_offer_frame", None)
+        main = getattr(self, "_insp_acts_main", None)
+        if frame is None or main is None or not self._widget_alive(frame):
+            return
+        state = None
+        off = getattr(self, "_insp_offer", None)
+        rows = self._insp_rows
+        if off and off[0] < len(vals) and vals[off[0]] is not None:
+            k, field = off
+            f = 0 if field == "sub" else 1
+            tol = 1e-6 if field == "sub" else 0.005
+            v = vals[k][f]
+            groups = [self._insp_match_group(self._plan_entries[r["row"]]) for r in rows]
+            grp = groups[k]
+            fm, kind = grp
+            sib = [i for i, g in enumerate(groups) if i != k and g == grp
+                   and (vals[i] is None or abs(vals[i][f] - v) > tol)]
+            if sib:
+                state = (k, field, sib)
+                what = f"{v:g} s subs" if field == "sub" else f"{v:.2f} h"
+                # Name the group only when the block holds more than one:
+                # the type inside a mixed set, else the set's own name
+                mixed = len({g[1] for g in groups if g[0] == fm}) > 1
+                if len(set(groups)) <= 1:
+                    which = ""
+                elif mixed and kind:
+                    which = " LRGB" if kind == "lrgb" else f" {kind}"
+                else:
+                    which = f" {fm}" if fm else ""
+                self._insp_offer_lbl.config(text=f"{what} on the other {len(sib)}{which}?")
+                self._insp_offer_tip.text = (f"Use {what} on the other {len(sib)}{which} "
+                                             f"filter{'s' if len(sib) > 1 else ''} of this set too")
+        self._insp_offer_state = state
+        if state and frame.winfo_manager() != "pack":
+            main.pack_forget()
+            frame.pack(side="left")
+        elif not state and frame.winfo_manager() == "pack":
+            frame.pack_forget()
+            main.pack(side="left", fill="x", expand=True)
+
+    def _insp_match(self):
+        """Match: copy the edited value to the other filters in the set."""
+        st = getattr(self, "_insp_offer_state", None)
+        if not st:
+            return
+        k, field, sib = st
+        txt = self._insp_rows[k][field].get()
+        self._insp_suppress = True
+        try:
+            for i in sib:
+                self._insp_rows[i][field].set(txt)
+        finally:
+            self._insp_suppress = False
+        self._insp_offer = None
+        self._insp_recalc()
+
+    def _insp_dismiss_offer(self):
+        self._insp_offer = None
+        self._insp_recalc()
+
+    def _insp_apply(self):
+        """Update plan: write the edited sub-exposures and hours (subs and
+        integration follow), Undo-able."""
+        btn = getattr(self, "_insp_update_btn", None)
+        if btn is None or not getattr(btn, "_lb_enabled", False):
+            return
+        vals = self._insp_values()
+        if any(v is None for v in vals):
+            return
+        before = [dict(e) for e in self._plan_entries]
+        for r, (sub, hrs) in zip(self._insp_rows, vals):
+            e = self._plan_entries[r["row"]]
+            n, integ = self._insp_subs(sub, hrs)
+            e["exp_s"] = round(sub, 1)
+            e["allocated_hrs"] = round(hrs, 2)
+            e["n_subs"] = n
+            e["total_int_hrs"] = integ
+        self._insp_draft = None
+        self._gantt_push_undo(before)
+        self._refresh_plan_tree()
+        self._gantt_show_note(f"Updated {self._insp_key[0]} · Undo puts it back")
+
+    def _insp_discard(self):
+        """Esc in the Inspector: drop unsaved edits."""
+        self._insp_draft = None
+        self._refresh_plan_tree()
+
+    def _inspector_frame(self):
+        """⌖ Frame in the Inspector: make the block's rig active, then Frame."""
+        key, rows = self._selected_plan_group()
+        if not rows:
+            return
+        e = self._plan_entries[rows[0]]
+        red = self._red_str(e.get("reduction"))
+        filt = e.get("filter_mode") or ""
+        # Same path as Explore: a saved rig is applied by name (rig chip shows
+        # it); an unsaved setup just sets the chips and reads "Custom…".
+        self._sync_rig_to_app(e.get("scope"), e.get("camera"), red, filt)
+        self._frame_from_card(e["target_id"])
+
+    def _inspector_remove(self):
+        """🗑 Remove in the Inspector: drop the selected block (every filter
+        row of that target on that rig). Undo-able like a timeline change."""
+        key, rows = self._selected_plan_group()
+        if not rows:
+            return
+        before = [dict(e) for e in self._plan_entries]
+        first = rows[0]
+        for j in reversed(rows):
+            del self._plan_entries[j]
+        self._plan_card_selected = (min(first, len(self._plan_entries) - 1)
+                                    if self._plan_entries else None)
+        self._gantt_preview = None
+        self._gantt_push_undo(before)
+        self._refresh_plan_tree()
+        self._gantt_sync_grid(before)
+        self._gantt_show_note(f"Removed {key[0]} from tonight · Undo puts it back")
 
     def _update_plan_totals(self):
-        """Recalculate and display the totals row under the plan cards."""
+        """Recalculate the Plan dock's totals."""
         if not hasattr(self, "_plan_total_alloc_var"):
             return
         if not self._plan_entries:
-            self._plan_total_alloc_var.set("")
-            self._plan_total_int_var.set("")
-            self._plan_total_subs_var.set("")
+            for v in (self._plan_total_alloc_var, self._plan_total_int_var,
+                      self._plan_total_subs_var):
+                v.set("—")
             return
         total_alloc = sum(e["allocated_hrs"] for e in self._plan_entries)
         total_int   = sum(e["total_int_hrs"] for e in self._plan_entries)
         total_subs  = sum(e["n_subs"]        for e in self._plan_entries)
-        self._plan_total_alloc_var.set(f"Allocated: {total_alloc:.1f}h")
-        self._plan_total_int_var.set(  f"Integration: {total_int:.2f}h")
-        self._plan_total_subs_var.set( f"Total subs: {total_subs}")
+        self._plan_total_alloc_var.set(f"{total_alloc:.1f}h")
+        self._plan_total_int_var.set(f"{total_int:.2f}h")
+        self._plan_total_subs_var.set(f"{total_subs:,}")
 
     def _clear_plan(self):
         """Clear all entries from tonight's plan after confirmation."""
@@ -6808,147 +7333,13 @@ class AstroApp:
             self._plan_entries.clear()
             self._plan_card_selected = None
             self._refresh_plan_tree()
-            # Same browsing-grid pin cleanup as removing a single card (see
-            # _plan_card_remove_click) — every entry is gone now, so this
-            # drops the pin unconditionally rather than re-checking
-            # membership for each one.
+            # Same browsing-grid pin cleanup as removing one block (see
+            # _gantt_sync_grid) — every entry is gone now, so this drops
+            # the pin unconditionally.
             for tid in removed_ids:
                 if hasattr(self, "_grid_touched"):
                     self._grid_touched.pop(tid, None)
             self._refresh_visible_grid()
-
-    def _plan_drag_start(self, idx, event):
-        """Begin a drag-to-reorder gesture, started from a card's grip
-        handle (see _refresh_plan_tree). Deliberately does NOT touch
-        self._plan_entries or trigger a redraw until the button is
-        released — _refresh_plan_tree() destroys and rebuilds every card
-        from scratch, and doing that mid-drag would destroy the very
-        widget that currently holds the mouse grab, aborting the drag."""
-        if idx is None or idx >= len(self._plan_card_widgets):
-            return
-        card = self._plan_card_widgets[idx]
-        self._plan_drag = {"idx": idx, "target_idx": idx}
-        try:
-            card.configure(highlightbackground="#38bdf8", highlightthickness=2)
-            card.lift()
-        except Exception:
-            pass
-        # Drop-line indicator — a thin bar showing where the card would
-        # land if released now. It lives in the same frame as the cards,
-        # so the next _refresh_plan_tree() sweeps it away for free.
-        self._plan_drag_line = tk.Frame(self._plan_cards_inner, bg="#38bdf8", height=3)
-        self._plan_drag_place_line(idx)
-
-    def _plan_drag_place_line(self, target):
-        """Pack the drop-line indicator at the gap `target` refers to,
-        where `target` is an index into the plan list with the dragged
-        entry already removed (0 = before everything else, len(others) =
-        after everything else)."""
-        drag = self._plan_drag
-        if not drag or not hasattr(self, "_plan_drag_line"):
-            return
-        others = [w for j, w in enumerate(self._plan_card_widgets) if j != drag["idx"]]
-        line = self._plan_drag_line
-        line.pack_forget()
-        if target >= len(others):
-            line.pack(fill="x", padx=6, pady=1)
-        else:
-            line.pack(fill="x", padx=6, pady=1, before=others[target])
-
-    def _plan_drag_motion(self, event):
-        """Track the pointer during a drag and move the drop-line to
-        whichever gap between cards it's currently hovering over. Only
-        the indicator moves — the cards themselves stay put (and
-        un-rebuilt) until the button is released."""
-        drag = self._plan_drag
-        if not drag:
-            return
-        y = event.y_root
-        target = 0
-        for j, w in enumerate(self._plan_card_widgets):
-            if j == drag["idx"]:
-                continue
-            try:
-                mid = w.winfo_rooty() + w.winfo_height() / 2
-            except Exception:
-                continue
-            if y > mid:
-                target += 1
-        if target != drag["target_idx"]:
-            drag["target_idx"] = target
-            self._plan_drag_place_line(target)
-
-    def _plan_drag_end(self, event):
-        """Finish a drag gesture: commit the reorder (if the drop
-        position differs from where the drag started) and redraw."""
-        drag = self._plan_drag
-        self._plan_drag = None
-        if not drag:
-            return
-        if hasattr(self, "_plan_drag_line"):
-            try:
-                self._plan_drag_line.destroy()
-            except Exception:
-                pass
-            del self._plan_drag_line
-        idx, target = drag["idx"], drag["target_idx"]
-        if target != idx and 0 <= idx < len(self._plan_entries):
-            entry = self._plan_entries.pop(idx)
-            self._plan_entries.insert(target, entry)
-            self._plan_card_selected = target
-        self._refresh_plan_tree()
-
-    def _plan_move_up(self):
-        """Move the selected plan entry one position earlier in the list."""
-        idx = self._plan_card_selected
-        if idx is None or idx <= 0 or idx >= len(self._plan_entries):
-            return
-        self._plan_entries[idx - 1], self._plan_entries[idx] = (
-            self._plan_entries[idx], self._plan_entries[idx - 1])
-        self._plan_card_selected = idx - 1
-        self._refresh_plan_tree()
-
-    def _plan_move_down(self):
-        """Move the selected plan entry one position later in the list."""
-        idx = self._plan_card_selected
-        if idx is None or idx < 0 or idx >= len(self._plan_entries) - 1:
-            return
-        self._plan_entries[idx + 1], self._plan_entries[idx] = (
-            self._plan_entries[idx], self._plan_entries[idx + 1])
-        self._plan_card_selected = idx + 1
-        self._refresh_plan_tree()
-
-    def _plan_suggest_order(self):
-        """Sort tonight's plan by each target's meridian transit time.
-
-        Plan entries don't store transit_time, so it's computed here via
-        _calc_transit_time — same helper the Gantt strip's transit tick
-        uses.
-        """
-        if len(self._plan_entries) < 2:
-            return
-        lat, lon = self._get_saved_location()
-        if lon is None:
-            messagebox.showwarning("No Location",
-                "Save a location before sorting by transit time.")
-            return
-
-        def _transit_h(e):
-            try:
-                return self._parse_h(_calc_transit_time(e["ra_deg"], lon)) or 99.0
-            except Exception:
-                return 99.0
-
-        sel_id = None
-        if self._plan_card_selected is not None and 0 <= self._plan_card_selected < len(self._plan_entries):
-            sel_id = id(self._plan_entries[self._plan_card_selected])
-        self._plan_entries.sort(key=_transit_h)
-        if sel_id is not None:
-            for i, e in enumerate(self._plan_entries):
-                if id(e) == sel_id:
-                    self._plan_card_selected = i
-                    break
-        self._refresh_plan_tree()
 
     # ═══════════════════════════════════════════════════════════════════
     # SESSION I/O & NINA EXPORT
@@ -7011,7 +7402,7 @@ class AstroApp:
         """Prompt for a session name and save to a named .json file.
 
         Returns ``True`` if the file was written successfully, ``False`` if the
-        user cancelled the dialog or the write failed.  The return value is used
+        user canceled the dialog or the write failed.  The return value is used
         by :meth:`_on_close` to decide whether to proceed with shutdown.
         """
         if not self._plan_entries:
@@ -7061,7 +7452,7 @@ class AstroApp:
         )
         if not path:
             return
-        # A typed, recognised extension wins; otherwise the file-type dropdown
+        # A typed, recognized extension wins; otherwise the file-type dropdown
         # selection decides the format and we append the matching extension.
         ext = Path(path).suffix.lower()
         if ext in (".html", ".htm"):
@@ -7464,8 +7855,8 @@ class AstroApp:
         for (tid, _scope_key, _camera_key), target_entries in groups.items():
             first = target_entries[0]
 
-            # Prefer the FOV-framed centre (catalog centre adjusted for any pan
-            # of the framing box); fall back to the catalog centre when absent.
+            # Prefer the FOV-framed center (catalog center adjusted for any pan
+            # of the framing box); fall back to the catalog center when absent.
             ra_deg  = first.get("framed_ra_deg")
             if ra_deg is None:
                 ra_deg = first.get("ra_deg", 0.0)
@@ -7560,7 +7951,7 @@ class AstroApp:
         date_tag = datetime.now().strftime("Session_%Y-%m-%d")
 
         if len(distinct_rigs) <= 1:
-            # ---------- single-rig: original behaviour ----------
+            # ---------- single-rig: original behavior ----------
             path = filedialog.asksaveasfilename(
                 title="Export as NINA Target Set",
                 initialdir=str(self._get_sessions_dir()),
@@ -7626,7 +8017,7 @@ class AstroApp:
                 return
             if resp:                # Yes — save first
                 if not self._save_session_as():
-                    return          # save cancelled or failed — keep current plan
+                    return          # save canceled or failed — keep current plan
 
         path = filedialog.askopenfilename(
             title="Load Session",
@@ -7675,7 +8066,7 @@ class AstroApp:
             note = (f"\n\n{skipped} damaged row(s) were skipped."
                     if skipped else "")
             messagebox.showinfo("Loaded", f"Session '{name}' loaded with "
-                                f"{len(self._plan_entries)} target(s).{note}")
+                                f"{self._plan_target_count()} target(s).{note}")
         except Exception as e:      # noqa: BLE001 — roll back, never half-load
             self._plan_entries = previous
             try:
@@ -8228,7 +8619,7 @@ class AstroApp:
             bw_dlg.wait_window()
 
             if _bw_result[0] is None:
-                return  # user cancelled bandwidth prompt → abort entire import
+                return  # user canceled bandwidth prompt → abort entire import
 
             chosen_bw = _bw_result[0]
 
@@ -8245,7 +8636,7 @@ class AstroApp:
         # Used by the dialog row + the success summary at the end.  MATCH means
         # the profile's scope is byte-for-byte identical to what we already
         # have in inventory — we still display it (so the user sees the import
-        # was processed) but in muted grey, and the badge says EXISTS.
+        # was processed) but in muted gray, and the badge says EXISTS.
         scope_state = None
         scope_prev  = None
         if scope_info is not None:
@@ -8614,7 +9005,9 @@ class AstroApp:
     def _chips_match_rig(self, rig):
         """Return True if current chip values match every key in the rig snapshot."""
         snap = self._current_rig_snapshot()
-        for key in ("scope", "reduction", "camera", "filter"):
+        keys = ("scope", "reduction", "camera") + (
+            () if self._camera_is_color(snap["camera"]) else ("filter",))
+        for key in keys:
             if snap.get(key) != rig.get(key):
                 return False
         return True
@@ -8719,24 +9112,52 @@ class AstroApp:
             return 1.0
 
     @staticmethod
+    def _same_reducer(row_red, red):
+        """True when a plan row's reducer is ``red`` (compared numerically).
+        Rows saved before reducers were stored (None) match any reducer."""
+        if row_red is None or row_red == "":
+            return True
+        return abs(AstroApp._red_float(row_red) - AstroApp._red_float(red)) < 1e-6
+
+    def _planned_on_chips(self, target_id):
+        """True when ``target_id`` already has rows under the rig the chips
+        show now — scope, camera, reducer and filter set."""
+        scope, cam = self.scope_choice.get(), self.camera_choice.get()
+        red, fm = self.reduction_factor.get(), self.filter_mode.get()
+        return any(e["target_id"] == target_id and e.get("scope") == scope
+                   and e.get("camera") == cam and e.get("filter_mode") == fm
+                   and self._same_reducer(e.get("reduction"), red)
+                   for e in self._plan_entries)
+
+    @staticmethod
     def _red_str(red):
-        """Reducer value → the chip's display string, e.g. 0.8 → "0.8×"."""
+        """Reducer value → the chip's display string, e.g. 0.75 → "0.75×".
+
+        A number maps to its entry in the reducer dropdown (0.8 → "0.80×",
+        1 → "1.0×") so it never loses precision — rounding 0.75 to "0.8×"
+        made a 0.75× rig unrecognizable. Other values keep two decimals.
+        """
         if isinstance(red, str) and red.strip():
             return red.strip()
-        return f"{AstroApp._red_float(red):.1f}×"
+        v = AstroApp._red_float(red)
+        for choice in REDUCTION_CHOICES:
+            if abs(AstroApp._red_float(choice) - v) < 1e-6:
+                return choice
+        return f"{v:.2f}×"
 
     def _rig_matching(self, scope, camera, reduction, filt):
         """Saved rig whose scope, camera, reducer AND filter all match, else None.
 
-        A colour camera has no filter — None and "" compare equal — and the
-        reducer compares numerically so "0.80×" and "0.8×" are the same rig.
+        A color camera has no filter — None, "" and any leftover dropdown
+        value (plan rows keep e.g. "Mono Lum") all compare as no filter — and
+        the reducer compares numerically so "0.80×" and "0.8×" are the same rig.
         """
         want_red = self._red_float(reduction)
-        want_f = filt or ""
+        want_f = "" if self._camera_is_color(camera or "") else (filt or "")
         for rig in self.data.get("settings", {}).get("rigs", []):
             if (rig.get("scope") == scope and rig.get("camera") == camera
                     and abs(self._red_float(rig.get("reduction")) - want_red) < 1e-6
-                    and (rig.get("filter") or "") == want_f):
+                    and ("" if want_f == "" else (rig.get("filter") or "")) == want_f):
                 return rig
         return None
 
@@ -8755,7 +9176,7 @@ class AstroApp:
             return None
 
     def _explore_rig_filter(self, r):
-        """An Explore rig's filter in saved-rig terms ("" for colour cameras)."""
+        """An Explore rig's filter in saved-rig terms ("" for color cameras)."""
         return "" if r.get("is_color", True) else (r.get("filter_mode") or "")
 
     def _explore_rig_saved(self, r):
@@ -9247,8 +9668,8 @@ class AstroApp:
     # _split_entry_into_plan for how a set is consumed.
 
     def _filter_row_color(self, name, ftype):
-        """Text colour for a filter member's row in the Filter Library —
-        the same colour its badge has on the plan cards (filter_colors)."""
+        """Text color for a filter member's row in the Filter Library —
+        the same color its badge has on the plan cards (filter_colors)."""
         return filter_colors(name, ftype)[1] or _FILTER_COLOR_DEFAULT[1]
 
     def _build_filter_set_list_and_details(self, list_parent, details_parent, *, list_height=7, list_width=20):
@@ -9410,9 +9831,9 @@ class AstroApp:
         # A plain "hint text" placeholder for the LRGB add field — same
         # dedicated-style-swap pattern as the Plan tab's catalog search
         # box (see _plan_search_show_placeholder): a derived style only
-        # ever grey while the placeholder itself is showing, so real typed
+        # ever gray while the placeholder itself is showing, so real typed
         # text keeps tracking the normal day/night Entry color instead of
-        # getting stuck grey.
+        # getting stuck gray.
         style = ttk.Style()
         style.configure("FSAdd.TEntry")
         style.configure("FSAddPlaceholder.TEntry", foreground="#667788")
@@ -10069,6 +10490,7 @@ class AstroApp:
         """Fire the debounced rescan scheduled by _schedule_grid_rig_refresh."""
         self._grid_rig_refresh_after_id = None
         self._refresh_visible_grid()
+        self._insp_on_rig_change()
         # Explore's legend cards show which rig is "● ON TONIGHT" — follow
         # the equipment chips (same debounce, one redraw per rig switch).
         if getattr(self, "_explore_rigs", None):
@@ -10340,7 +10762,7 @@ class AstroApp:
                 self._apply_pending_frame_restore(t['id'], needed_survey, consume=False)
                 self._skymap_log(
                     f"Frame dialog {t['id']}: restored PA {self._pending_frame_restore['rotation_angle']} "
-                    f"centre {self._pending_frame_restore['framed_ra_deg']}, "
+                    f"center {self._pending_frame_restore['framed_ra_deg']}, "
                     f"{self._pending_frame_restore['framed_dec_deg']} (before DSS)")
             self._set_frame_label("zoom", "1.0×")
             self.preview_canvas.delete("all")
@@ -10437,7 +10859,7 @@ class AstroApp:
         canvas.delete("all")
         self._moon_bar_hits = []   # reset for this draw
 
-        # Text colours depend on night mode
+        # Text colors depend on night mode
         nm = self.night_mode
         fg_main   = "#cc0000" if nm else "#ffffff"
         fg_dim    = "#880000" if nm else "#aabbcc"
@@ -10691,7 +11113,7 @@ class AstroApp:
         w.token += 1
         self._dss_wait_stop(w)
         w.fast_ready = None
-        w.cancelled = False
+        w.canceled = False
         return w.token
 
     def _dss_wait_stop(self, w):
@@ -10720,11 +11142,11 @@ class AstroApp:
             if token != w.token:
                 return  # superseded by a newer fetch
             w.fast_ready = (img, deg)
-            if w.cancelled:
+            if w.canceled:
                 show(img, deg)
 
         def _fast_failed():
-            if token == w.token and w.cancelled:
+            if token == w.token and w.canceled:
                 fail()  # user asked for the small field and even that failed
 
         def _slow_failed():
@@ -10740,7 +11162,7 @@ class AstroApp:
 
     def _dss_wait_draw(self, w, cv, cw, ch, on_cancel):
         """Draw one frame of the wide-field wait screen on canvas ``cv``:
-        spinner, message, elapsed timer and — unless already cancelled — a
+        spinner, message, elapsed timer and — unless already canceled — a
         'Show 5° field instead' pill that calls ``on_cancel``."""
         cv.delete("all")
         cv.create_rectangle(0, 0, cw, ch, fill="#0a1420", outline="")
@@ -10752,7 +11174,7 @@ class AstroApp:
         cv.create_arc(cx - r, cy - r, cx + r, cy + r, start=w.angle, extent=100,
                       style="arc", outline="#38bdf8", width=3)
 
-        if w.cancelled:
+        if w.canceled:
             msg = "Fetching 5° field…"
             sub1 = "showing that instead of the full"
             sub2 = f"{w.survey_deg:.1f}° field"
@@ -10767,7 +11189,7 @@ class AstroApp:
         elapsed = int(time.monotonic() - w.start_ts)
         cv.create_text(cx, cy + 79, text=f"{elapsed}s elapsed", fill="#4a6478", font=("Helvetica", 8))
 
-        if not w.cancelled:
+        if not w.canceled:
             pill_id = cv.create_text(cx, cy + 101, text="Show 5° field instead",
                                      fill="#aaddff", font=("Helvetica", 8, "bold"))
             bbox = cv.bbox(pill_id)
@@ -10787,7 +11209,7 @@ class AstroApp:
         landed; otherwise the fast lane shows it on arrival)."""
         if token != w.token:
             return
-        w.cancelled = True
+        w.canceled = True
         if w.fast_ready is not None:
             show(*w.fast_ready)
 
@@ -10808,6 +11230,10 @@ class AstroApp:
         if not self._frame_view_open():
             return   # the Frame dialog closed before this deferred fetch fired
         target_id = target_info['id']
+        self._fov_widen_wait.token += 1      # a wider-field fetch for the old view is moot
+        self._fov_widen_busy = None
+        if self._fov_widen_pill is not None:
+            self._fov_widen_pill.place_forget()
 
         # Survey size: show enough sky so the FOV fits with some padding.
         survey_size = _dss_survey_size_deg(fov_w_deg, fov_h_deg)
@@ -10837,7 +11263,7 @@ class AstroApp:
         its J2000 coordinates, not its name: a name makes SkyView resolve it
         through SIMBAD/NED, which fails outright for custom targets (sky-map
         fields like "Field J0536-0513" come back as an HTML error page) and,
-        for catalog objects, can centre the image on SIMBAD's position rather
+        for catalog objects, can center the image on SIMBAD's position rather
         than the catalog position the framing overlay and NINA export use.
 
         ``on_success(img, fetched_deg)`` / ``on_all_failed()`` are invoked
@@ -10956,7 +11382,7 @@ class AstroApp:
         rotation), or None.  Prefers this rig + the active filter mode, then
         any filter on this rig (an LRGB row and an Ha row of one target point
         the same way), then the most recent framed row on ANY rig — a
-        framing's centre and PA are sky positions, valid whatever rig opens
+        framing's center and PA are sky positions, valid whatever rig opens
         the dialog (e.g. the sky map was opened with a different active rig
         than the Frame dialog uses)."""
         framed = [pe for pe in self._plan_entries
@@ -10993,7 +11419,7 @@ class AstroApp:
 
         Also remembers the restore in ``_restored_framing`` together with the
         pixel pan it produced: while the pan is untouched, _framed_center
-        returns the saved centre exactly — no pixel round trip, and no
+        returns the saved center exactly — no pixel round trip, and no
         dependence on a DSS image having loaded."""
         pending = getattr(self, "_pending_frame_restore", None)
         if consume:
@@ -11011,7 +11437,7 @@ class AstroApp:
 
         # Inverse of _framed_center: recover the pixel pan that would have
         # produced this saved (framed_ra, framed_dec) from the catalog
-        # centre, using the now-known survey size and current canvas/zoom —
+        # center, using the now-known survey size and current canvas/zoom —
         # same px_per_deg source of truth _framed_center/_draw_fov_overlay
         # already share.
         zoom       = getattr(self, "_zoom_level", 1.0) or 1.0
@@ -11072,15 +11498,10 @@ class AstroApp:
         cw = self._preview_size()[0]
         ch = self._preview_size()[1]
 
-        # Apply zoom: center-crop a 1/zoom fraction of the image then resize to canvas
-        zoom = max(1.0, self._zoom_level)
-        orig_w, orig_h = dss_img.size
-        crop_w = orig_w / zoom
-        crop_h = orig_h / zoom
-        left  = (orig_w - crop_w) / 2
-        top   = (orig_h - crop_h) / 2
-        dss_cropped = dss_img.crop((left, top, left + crop_w, top + crop_h))
-        dss_resized = dss_cropped.resize((cw, ch), Image.Resampling.LANCZOS)
+        # Zoom ≥ 1 crops into the image; below 1 the whole image shrinks
+        # onto a dark backdrop (see _zoom_compose).
+        zoom = _clamp_zoom(self._zoom_level)
+        dss_resized, img_box = _zoom_compose(dss_img, zoom, cw, ch)
         if getattr(self, "night_mode", False):
             dss_resized = self._night_sky_image(dss_resized)
         photo = ImageTk.PhotoImage(dss_resized)
@@ -11088,6 +11509,8 @@ class AstroApp:
 
         self.preview_canvas.delete("all")
         self.preview_canvas.create_image(0, 0, anchor="nw", image=photo)
+        if zoom < 1.0:
+            self._draw_image_edge(self.preview_canvas, img_box, survey_deg)
 
         px_per_deg = cw / survey_deg * zoom
 
@@ -11117,7 +11540,7 @@ class AstroApp:
                 self.preview_canvas.create_oval(px-hr, py-hr, px+hr, py+hr,
                                                 outline="yellow", fill="#333300", width=2)
 
-            # Crosshair at FOV centre
+            # Crosshair at FOV center
             arm = 8
             self.preview_canvas.create_line(cx-arm, cy, cx+arm, cy, fill="yellow", width=1)
             self.preview_canvas.create_line(cx, cy-arm, cx, cy+arm, fill="yellow", width=1)
@@ -11136,10 +11559,140 @@ class AstroApp:
             fr = self._target_framing(t_cur, self._fov_params[0], self._fov_params[1])
             fit_txt = (f"✅ fits · {fr['span_pct']:.0f}% span" if fr["fits"]
                        else "❌ too big")
+        view_txt = f" · view {survey_deg / zoom:.1f}°" if zoom < 1.0 else ""
         label = (f"{target_id}  {fit_txt}  ·  "
-                 f"PA {self._screen_to_sky_pa(self._fov_angle):.1f}°  ·  img {survey_deg:.1f}°")
+                 f"PA {self._screen_to_sky_pa(self._fov_angle):.1f}°  ·  img {survey_deg:.1f}°{view_txt}")
         self.preview_canvas.create_text(cw//2+1, ch-9,  text=label, fill="black", font=("Helvetica", 8, "bold"))
         self.preview_canvas.create_text(cw//2,   ch-10, text=label, fill="white", font=("Helvetica", 8, "bold"))
+        self._fov_update_widen_pill(px_per_deg, survey_deg)
+
+    def _draw_image_edge(self, cv, box, deg):
+        """Dashed outline + small label marking where a shrunken (zoom < 1)
+        sky image ends, so the empty margin isn't mistaken for dark sky."""
+        nm = getattr(self, "night_mode", False)
+        col = "#992211" if nm else "#38bdf8"
+        x0, y0, x1, y1 = box
+        cv.create_rectangle(x0, y0, x1 - 1, y1 - 1, outline=col, dash=(3, 4), width=1)
+        cv.create_text(x0 + 4, y1 + 3, text=f"image edge · {deg:.1f}°", anchor="nw",
+                       fill=col, font=("Helvetica", 8))
+
+    def _style_widen_pill(self, pill, text, busy=False):
+        """Show the "⤢ Load N° field" pill with day/night colors."""
+        nm = getattr(self, "night_mode", False)
+        if nm:
+            bg, fg, edge = "#1a0000", "#cc0000", "#661111"
+        else:
+            bg, fg, edge = "#0d1620", ("#7eb8d4" if busy else "#e8eef4"), "#38bdf8"
+        pill.config(text=text, bg=bg, fg=fg, highlightbackground=edge,
+                    highlightcolor=edge, cursor="watch" if busy else "hand2")
+
+    def _fov_widen_needed(self, px_per_deg=None, survey_deg=None):
+        """Span (deg) a wider image needs to cover the Frame view and the
+        whole frame, or None when the current image already does."""
+        if not self._frame_view_open() or getattr(self, "_fov_offline", False):
+            return None
+        survey_deg = survey_deg or self._cached_dss_survey_deg
+        if not survey_deg or self._cached_dss_img is None or not self._fov_corners:
+            return None
+        cw, ch = self._preview_size()
+        ppd = px_per_deg or cw / survey_deg * _clamp_zoom(self._zoom_level)
+        span = _widen_span(self._fov_corners, cw / 2, ch / 2, cw / 2, ppd)
+        if span <= survey_deg * 1.01 or survey_deg >= WIDEN_CAP * 0.99:
+            return None
+        return min(WIDEN_CAP, span * WIDEN_PAD)
+
+    def _fov_update_widen_pill(self, px_per_deg=None, survey_deg=None):
+        """Show / hide the Frame dialog's widen pill for the current view."""
+        pill = self._fov_widen_pill
+        if pill is None:
+            return
+        if getattr(self, "_fov_widen_busy", None) == self._fov_widen_wait.token:
+            return                                   # a fetch is running — leave "loading…"
+        span = self._fov_widen_needed(px_per_deg, survey_deg)
+        cw, ch = self._preview_size()
+        if span is not None:
+            self._fov_pill_mode = "widen"
+            self._style_widen_pill(pill, f"⤢ Load {span:.1f}° field")
+        elif self._fov_corners and _points_off_view(self._fov_corners, cw, ch):
+            self._fov_pill_mode = "fit"           # off screen, still on the image
+            self._style_widen_pill(pill, "⊡ Fit to frame")
+        else:
+            self._fov_pill_mode = None
+            pill.place_forget()
+            return
+        pill.place(in_=self.preview_canvas, relx=1.0, x=-8, y=8, anchor="ne")
+
+    def _fov_pill_click(self):
+        """The Frame pill: Fit when the frame is just off screen, else load
+        a wider field."""
+        if getattr(self, "_fov_pill_mode", None) == "fit":
+            self._fov_fit()
+        else:
+            self._fov_widen()
+
+    def _fov_widen(self):
+        """Fetch a wider image for the Frame dialog in the background and
+        swap it in at the same on-screen scale."""
+        span = self._fov_widen_needed()
+        pill = self._fov_widen_pill
+        t = self.current_target_info
+        if span is None or pill is None or t is None:
+            return
+        w = self._fov_widen_wait
+        token = self._dss_wait_begin(w)
+        self._dss_wait_begin(self._fov_wait)      # a slower original fetch can't land on top
+        self._fov_widen_busy = token
+        self._style_widen_pill(pill, f"⟳ loading {span:.1f}° field…", busy=True)
+        fast_lane, slow_lane = _dss_fetch_plan(span)
+        target_id = t["id"]
+        w.target_id, w.survey_deg = target_id, span
+        self._dss_run_lanes(t, fast_lane, slow_lane, w, token,
+                            lambda img, deg: self._fov_widen_landed(target_id, token, img, deg),
+                            lambda: self._fov_widen_failed(token))
+
+    def _fov_widen_landed(self, target_id, token, img, deg):
+        """A wider Frame image arrived: show it whole (zoom 1.0×). Pixels
+        per degree go from width/old×zoom to width/new, so the pan scales
+        by old/(new×zoom) and the frame stays on the same stars."""
+        if token != self._fov_widen_wait.token or not self._frame_view_open():
+            return
+        cur = self.current_target_info
+        if cur is None or cur.get("id") != target_id:
+            return
+        old = self._cached_dss_survey_deg
+        self._fov_widen_busy = None
+        if not old or deg <= old * 1.01:
+            self._fov_widen_failed(token, "⚠ no wider field available")
+            return
+        k = old / (deg * (self._zoom_level or 1.0))
+        self._zoom_level = 1.0
+        self._fov_offset_x *= k
+        self._fov_offset_y *= k
+        r = getattr(self, "_restored_framing", None)
+        if r:
+            r["off_x"] *= k
+            r["off_y"] *= k
+        self._cached_dss_img = img
+        self._cached_dss_target = target_id
+        self._cached_dss_survey_deg = deg
+        self._fov_result_token = None
+        self._set_frame_label("zoom", _zoom_text(self._zoom_level))
+        self._redraw_fov_overlay()
+
+    def _fov_widen_failed(self, token, text="⚠ wider field failed — retry"):
+        """The wider-field fetch came back empty: say so on the pill."""
+        if token != self._fov_widen_wait.token or self._fov_widen_pill is None:
+            return
+        self._fov_widen_busy = None
+        self._style_widen_pill(self._fov_widen_pill, text)
+
+    def _fov_fit(self):
+        """⊡ Fit — zoom so the whole frame is on screen."""
+        if not self._frame_view_open() or not self._fov_corners:
+            return
+        cw, ch = self._preview_size()
+        z = _fit_zoom(self._fov_corners, cw / 2, ch / 2, self._zoom_level, cw / 2, ch / 2)
+        self._apply_zoom(z / self._zoom_level)
 
     # --- Pan / rotate helpers ---
 
@@ -11150,8 +11703,8 @@ class AstroApp:
                 return i
         return None
 
-    def _fov_centre(self):
-        """Return the current (x, y) centre of the FOV overlay on the preview canvas."""
+    def _fov_center(self):
+        """Return the current (x, y) center of the FOV overlay on the preview canvas."""
         cw = self._preview_size()[0]
         ch = self._preview_size()[1]
         return cw / 2 + self._fov_offset_x, ch / 2 + self._fov_offset_y
@@ -11181,19 +11734,19 @@ class AstroApp:
         return (360.0 - screen_angle) % 360.0
 
     def _framed_center(self, ra0_deg, dec0_deg):
-        """Return (ra_deg, dec_deg) of the FOV box centre after any pan.
+        """Return (ra_deg, dec_deg) of the FOV box center after any pan.
 
         The preview maps sky to canvas as px_per_deg = canvas_width / survey_deg
         * zoom, and the pan is accumulated in canvas pixels (self._fov_offset_x/y).
         Reads the Frame dialog's live canvas width (_preview_size) — same
         source of truth
-        ``_draw_fov_overlay``/``_fov_centre`` use, so all three always agree on
+        ``_draw_fov_overlay``/``_fov_center`` use, so all three always agree on
         the same pixel scale.  SkyView DSS2 images are North-up / East-left, so
-        screen +x is West and screen +y is South.  The box centre is positioned
+        screen +x is West and screen +y is South.  The box center is positioned
         before the box rotation is applied, so the rotation angle is not needed
         here.
 
-        Falls back to the catalog centre when there is no pan or the survey
+        Falls back to the catalog center when there is no pan or the survey
         scale is unknown.
         """
         offset_x   = getattr(self, "_fov_offset_x", 0.0) or 0.0
@@ -11202,7 +11755,7 @@ class AstroApp:
         zoom       = getattr(self, "_zoom_level", 1.0) or 1.0
 
         # A saved framing was restored for this target and the pan hasn't
-        # been touched since: that saved centre, exactly.  (Independent of
+        # been touched since: that saved center, exactly.  (Independent of
         # whether — or at what scale — a DSS image loaded.)
         r = getattr(self, "_restored_framing", None)
         if (r and r.get("framed_ra_deg") is not None
@@ -11212,7 +11765,7 @@ class AstroApp:
             if not survey_deg or self._cached_dss_target != r["target_id"]:
                 survey_deg = r["survey_deg"]      # panned before any image landed
 
-        # No pan, or no scale to convert pixels to degrees -> catalog centre.
+        # No pan, or no scale to convert pixels to degrees -> catalog center.
         if (offset_x == 0.0 and offset_y == 0.0) or not survey_deg:
             return ra0_deg, dec0_deg
 
@@ -11232,8 +11785,8 @@ class AstroApp:
     def _fov_mouse_down(self, event):
         """Begin a pan or rotate drag — picks rotate if the mouse is over a corner handle."""
         if self._fov_corners and self._fov_corner_hit(event.x, event.y) is not None:
-            # Rotate mode: record the angle from FOV centre to mouse at drag start
-            cx, cy = self._fov_centre()
+            # Rotate mode: record the angle from FOV center to mouse at drag start
+            cx, cy = self._fov_center()
             self._drag_mode = 'rotate'
             self._rotate_start_angle = math.degrees(math.atan2(event.y - cy, event.x - cx))
             self._rotate_fov_start = self._fov_angle
@@ -11252,7 +11805,7 @@ class AstroApp:
             self._drag_start = (event.x, event.y)
             self._redraw_fov_overlay()
         elif self._drag_mode == 'rotate':
-            cx, cy = self._fov_centre()
+            cx, cy = self._fov_center()
             current_angle = math.degrees(math.atan2(event.y - cy, event.x - cx))
             delta = current_angle - self._rotate_start_angle
             self._fov_angle = (self._rotate_fov_start + delta) % 360
@@ -11274,9 +11827,21 @@ class AstroApp:
             self.preview_canvas.config(cursor="fleur")
 
     def _apply_zoom(self, factor):
-        """Multiply zoom by factor, clamp to 1×–16×, then redraw."""
-        self._zoom_level = max(1.0, min(16.0, self._zoom_level * factor))
-        self._set_frame_label("zoom", f"{self._zoom_level:.1f}×")
+        """Multiply zoom by factor, clamp to ZOOM_MIN–ZOOM_MAX, then redraw.
+
+        The pan scales with the zoom (about the preview center), so a
+        dragged frame stays on the same patch of sky — before, the pan
+        stayed in pixels and zooming slid the frame across the stars."""
+        old = self._zoom_level or 1.0
+        self._zoom_level = _clamp_zoom(old * factor)
+        k = self._zoom_level / old
+        self._fov_offset_x *= k
+        self._fov_offset_y *= k
+        r = getattr(self, "_restored_framing", None)
+        if r:          # keep "pan untouched since the restore" recognizable
+            r["off_x"] *= k
+            r["off_y"] *= k
+        self._set_frame_label("zoom", _zoom_text(self._zoom_level))
         self._redraw_fov_overlay()
 
     def _fov_mousewheel(self, event):
@@ -11287,7 +11852,7 @@ class AstroApp:
             self._apply_zoom(1 / 1.25)
 
     def _reset_fov_framing(self):
-        """Reset the FOV overlay to centred, no rotation, 1× zoom."""
+        """Reset the FOV overlay to centered, no rotation, 1× zoom."""
         self._fov_offset_x = 0.0
         self._fov_offset_y = 0.0
         self._fov_angle    = 0.0
@@ -11322,6 +11887,8 @@ class AstroApp:
         nm = self.night_mode
         cv.delete("all")
         cv.configure(bg="#0b0000" if nm else "black")
+        if self._fov_widen_pill is not None:
+            self._fov_widen_pill.place_forget()     # re-shown below for Fit if needed
         dim = "#661111" if nm else "gray"
         cv.create_text(cw // 2, 14, text="DSS image unavailable — geometric view (check network)",
                        fill=dim, font=("Helvetica", 8))
@@ -11335,7 +11902,7 @@ class AstroApp:
         a = math.radians(self._fov_angle)
         ca, sa = math.cos(a), math.sin(a)
         rw, rh = fw * px / 2, fh * px / 2
-        cx, cy = self._fov_centre()          # follows pan, so corner drags pivot here
+        cx, cy = self._fov_center()          # follows pan, so corner drags pivot here
         rot = lambda dx, dy: (cx + dx * ca - dy * sa, cy + dx * sa + dy * ca)
         corners = [rot(-rw, -rh), rot(rw, -rh), rot(rw, rh), rot(-rw, rh)]
         self._fov_corners = corners
@@ -11347,21 +11914,22 @@ class AstroApp:
                                 fill="#2a0000" if nm else "#333300", width=2)
         cv.create_text(cw // 2, ch - 12, text=f"PA {self._screen_to_sky_pa(self._fov_angle):.1f}°",
                        fill="#cc0000" if nm else "#e6edf5", font=("Helvetica", 9, "bold"))
+        self._fov_update_widen_pill()
 
     # ═══════════════════════════════════════════════════════════════════
     # EXPLORE TAB — compare sensor FOVs of multiple rigs over one target
     # ═══════════════════════════════════════════════════════════════════
     #
     # Each press of Analyze adds the current scope/camera/reduction combo
-    # as a colour-coded sensor frame over a shared DSS image, all centred
+    # as a color-coded sensor frame over a shared DSS image, all centered
     # on the target at PA 0°.  A legend card per rig doubles as the
     # visibility/remove control.  Switching targets keeps the rig stack
     # and re-frames it over the new object; when the DSS fetch fails
     # (offline), the same geometric-ellipse fallback as the Frame dialog is
     # drawn and the frames overlay it at true angular scale.
 
-    # (colour, canvas dash pattern) per slot — dash doubles as a
-    # colour-blind-safe secondary distinguisher.
+    # (color, canvas dash pattern) per slot — dash doubles as a
+    # color-blind-safe secondary distinguisher.
     _EXPLORE_PALETTE = [
         ("#4ade80", None),
         ("#f59e0b", (6, 3)),
@@ -11396,7 +11964,7 @@ class AstroApp:
         self._explore_photo = None       # keep PhotoImage alive
         self._explore_photo_cache = None # (img ref, deg, zoom, photo, night) → avoid re-resizing per hover
         self._explore_pa_deg = 0.0       # shared NINA-style sky PA (CCW N→E); applied to every visible rig frame
-        self._explore_zoom   = 1.0       # shared zoom (1.0–16.0), crop+resize of the fetched image
+        self._explore_zoom   = 1.0       # shared zoom (ZOOM_MIN–ZOOM_MAX), see _zoom_compose
         self._explore_redraw_after_id = None  # throttle guard — see _explore_schedule_redraw
 
         # Wide-field wait state — same idea as the Frame dialog's
@@ -11405,6 +11973,9 @@ class AstroApp:
         # in flight, with a live elapsed timer and a "Show 5° field
         # instead" cancel pill drawn on the Explore canvas.
         self._explore_wait = _DssWait()
+        self._explore_widen_wait = _DssWait()  # "⤢ Load wider field" fetches
+        self._explore_widen_busy = None
+        self._explore_frame_pts = []           # every visible frame corner (Fit / widen)
         self._explore_result_token = None  # token that produced the currently cached/
                                             # displayed image — see _explore_show_result's
                                             # size tie-break, which must only compare
@@ -11527,13 +12098,13 @@ class AstroApp:
         explore_skymap_btn = ttk.Button(status_row, text="Show Sky Map",
                                         command=self._explore_open_sky_map)
         explore_skymap_btn.pack(side="left", padx=(12, 0))
-        ToolTip(explore_skymap_btn, "Open the interactive sky map centred\n"
+        ToolTip(explore_skymap_btn, "Open the interactive sky map centered\n"
                                     "on the current target and active rig")
         explore_reload_btn = ttk.Button(status_row, text="⟳", width=3,
                                         command=lambda: self._explore_ensure_image(force=True))
         explore_reload_btn.pack(side="right")
         ToolTip(explore_reload_btn, "Re-download the DSS image\n(sized to the largest analyzed FOV)")
-        tk.Label(status_row, text="frames centred on target · N up / E left",
+        tk.Label(status_row, text="frames centered on target · N up / E left",
                  bg="#0e1a28", fg="#556677", font=("Helvetica", 8)).pack(side="right", padx=(0, 10))
 
         cpx = self._EXPLORE_CANVAS_PX
@@ -11579,8 +12150,19 @@ class AstroApp:
         self._explore_zoom_label = tk.Label(zoom_pill, text="1.0×", bg="#131f2e", fg="#cc8833",
                                             font=("Helvetica", 8, "bold"))
         self._explore_zoom_label.pack(fill="x", pady=(2, 3))
+        tk.Frame(zoom_pill, bg="#3a5a7a", height=1).pack(fill="x")
+        zoom_fit_btn = ttk.Button(zoom_pill, text="⊡", width=2,
+                                  style="ExploreZoom.TButton", command=self._explore_fit)
+        zoom_fit_btn.pack(fill="x")
         zoom_pill.place(in_=self.explore_canvas, relx=1.0, x=-10, y=10, anchor="ne")
         ToolTip(zoom_pill, "Zoom in/out (scroll wheel over the image works too)")
+        ToolTip(zoom_fit_btn, "Fit — zoom so every frame is visible")
+
+        # "⤢ Load N° field" — floats left of the zoom pill, shown only when
+        # a frame or the view runs past the downloaded image.
+        self._explore_widen_pill = tk.Label(self.explore_canvas, text="", font=("Helvetica", 9),
+                                            padx=10, pady=3, cursor="hand2", highlightthickness=1)
+        self._explore_widen_pill.bind("<Button-1>", lambda e: self._explore_pill_click())
 
         # Rotator tape — one shared PA spins every visible rig frame
         # together; the DSS image itself stays fixed North-up, same
@@ -11594,7 +12176,7 @@ class AstroApp:
                                      font=("Helvetica", 8), cursor="hand2")
         explore_reset_lbl.pack(side="left", padx=(0, 8), anchor="n", pady=(16, 0))
         explore_reset_lbl.bind("<Button-1>", lambda e: self._explore_reset_view())
-        ToolTip(explore_reset_lbl, "Reset rotation, zoom, and pan\nto 0° / 1.0× / centred")
+        ToolTip(explore_reset_lbl, "Reset rotation, zoom, and pan\nto 0° / 1.0× / centered")
 
         tk.Label(canvas_col, text="drag the image to pan every frame",
                  bg="#0e1a28", fg="#556677", font=("Helvetica", 8)).pack(pady=(2, 0))
@@ -11713,7 +12295,7 @@ class AstroApp:
     # ── Analysis ──────────────────────────────────────────────────────────
 
     def _explore_analyze(self):
-        """Add the current scope/camera/reduction combo as a colour-coded frame."""
+        """Add the current scope/camera/reduction combo as a color-coded frame."""
         # Make sure the searched target is loaded (user may have typed it
         # manually without pressing Return).
         t = self._explore_resolve_target()
@@ -11868,6 +12450,10 @@ class AstroApp:
         seq = self._explore_fetch_seq
         target_id = t["id"]
         fast_lane, slow_lane = _dss_fetch_plan(span_deg)
+        self._explore_widen_wait.token += 1   # a wider-field fetch for the old view is moot
+        self._explore_widen_busy = None
+        if getattr(self, "_explore_widen_pill", None) is not None:
+            self._explore_widen_pill.place_forget()
 
         w = self._explore_wait
         token = self._dss_wait_begin(w)
@@ -12030,7 +12616,7 @@ class AstroApp:
 
         ``_explore_load_target`` clears ``self._bloom_active`` (a one-way
         flag) the moment it resolves a real target, and this loop checks
-        that flag at the top of every tick rather than being cancelled
+        that flag at the top of every tick rather than being canceled
         explicitly, so it just quietly stops rescheduling itself at that
         point — it never reactivates even if the target is later cleared
         back to the plain empty state (``_explore_draw_empty``); this is a
@@ -12055,7 +12641,7 @@ class AstroApp:
             self._bloom_active = False
             return
 
-        # Explore not on screen (another tab, minimised): don't draw —
+        # Explore not on screen (another tab, minimized): don't draw —
         # just check again shortly. Saves CPU/battery at a dark site.
         try:
             hidden = not canvas.winfo_ismapped()
@@ -12077,7 +12663,7 @@ class AstroApp:
         angle0 = phase * 360.0
         night = getattr(self, "night_mode", False)
         if night:
-            # Night mode: a still, dim-red mark — no colour cycling or
+            # Night mode: a still, dim-red mark — no color cycling or
             # white core to spoil dark adaptation.
             color, angle0 = "#7a1a12", 0.0
 
@@ -12166,10 +12752,10 @@ class AstroApp:
             return
 
         span = v["deg"]
-        zoom = max(1.0, min(16.0, self._explore_zoom))
+        zoom = _clamp_zoom(self._explore_zoom)
         ppd = cpx / span * zoom   # pixels per degree, after zoom
         cxc = cyc = cpx / 2
-        # Frame group's own pivot — offset from the canvas/image centre by
+        # Frame group's own pivot — offset from the canvas/image center by
         # the shared pan (see _explore_fov_mouse_drag). The fallback
         # ellipse above uses cxc/cyc directly (it's the target itself, not
         # an FOV frame, so it never pans); only the rig frames below do.
@@ -12188,22 +12774,18 @@ class AstroApp:
                     and cache[2] == zoom and cache[4] == nm_img):
                 photo = cache[3]
             else:
-                src = v["img"]
-                if zoom > 1.0:
-                    # Center-crop a 1/zoom fraction then resize to canvas —
-                    # same technique the Frame dialog's zoom uses, so no
-                    # re-download is ever needed just to zoom in/out.
-                    orig_w, orig_h = src.size
-                    crop_w, crop_h = orig_w / zoom, orig_h / zoom
-                    left, top = (orig_w - crop_w) / 2, (orig_h - crop_h) / 2
-                    src = src.crop((left, top, left + crop_w, top + crop_h))
-                resized = src.resize((cpx, cpx), Image.Resampling.LANCZOS)
+                # Same composition as the Frame dialog (_zoom_compose): crop
+                # in above 1×, shrink onto a backdrop below — no re-download
+                # just to zoom.
+                resized, _box = _zoom_compose(v["img"], zoom, cpx, cpx)
                 if nm_img:
                     resized = self._night_sky_image(resized)
                 photo = ImageTk.PhotoImage(resized)
                 self._explore_photo_cache = (v["img"], span, zoom, photo, nm_img)
             self._explore_photo = photo
             cv.create_image(0, 0, anchor="nw", image=photo)
+            if zoom < 1.0:
+                self._draw_image_edge(cv, _zoom_compose_box(zoom, cpx, cpx), span)
         else:
             # Offline / fetch failed — geometric representation of the target
             t_maj = (t.get("size_maj") or 10.0) / 60.0 * ppd
@@ -12224,7 +12806,7 @@ class AstroApp:
         cv.create_text(14, 34, text="E", fill="#94a3b8", font=("Helvetica", 8))
 
         # Shared rotation — every visible frame spins together around the
-        # image centre while the DSS image itself stays fixed North-up.
+        # image center while the DSS image itself stays fixed North-up.
         # _explore_pa_deg IS the displayed NINA-style sky PA (unlike the
         # Frame dialog's _fov_angle, which is a raw drag angle converted to
         # PA only for display). The standard rotation matrix below is
@@ -12238,18 +12820,16 @@ class AstroApp:
         def _rot(dx, dy):
             return fcx + dx * cos_a - dy * sin_a, fcy + dx * sin_a + dy * cos_a
 
-        clipped = False
         self._explore_corners = []          # every visible frame corner, for grabbing
-        self._explore_rot_centre = (fcx, fcy)
+        self._explore_frame_pts = []        # ...and all of them, for Fit / widen
+        self._explore_rot_center = (fcx, fcy)
         for r in self._explore_rigs:
             if not r["visible"]:
                 continue
             rw = r["fov_w"] * ppd / 2
             rh = r["fov_h"] * ppd / 2
             corners = [_rot(-rw, -rh), _rot(rw, -rh), _rot(rw, rh), _rot(-rw, rh)]
-            if any(px < -1 or px > cpx + 1 or py < -1 or py > cpx + 1
-                   for px, py in corners):
-                clipped = True
+            self._explore_frame_pts.extend(corners)
             color = r["color"]
             width = 2
             if self._explore_hilite is not None:
@@ -12275,11 +12855,6 @@ class AstroApp:
             cv.create_text(tx, ty, text=str(r["slot"] + 1), fill=color,
                            font=("Helvetica", 9, "bold"))
 
-        if clipped:
-            cv.create_text(cpx // 2, cpx - 30,
-                           text="⚠ some frames exceed the image span — clipped",
-                           fill="#f59e0b", font=("Helvetica", 8, "bold"))
-
         # Target label — shadowed like the Frame dialog preview
         common = t['common'].split(';')[0].strip() if t.get('common') else ""
         label = f"{t['id']}{('  ·  ' + common) if common else ''}"
@@ -12288,7 +12863,114 @@ class AstroApp:
         cv.create_text(cpx // 2, cpx - 10, text=label, fill="white",
                        font=("Helvetica", 8, "bold"))
 
-        self._explore_span_lbl.config(text=f"Image span {span:.2f}° × {span:.2f}°")
+        view_txt = f"  ·  view {span / zoom:.2f}°" if zoom < 1.0 else ""
+        self._explore_span_lbl.config(text=f"Image span {span:.2f}° × {span:.2f}°{view_txt}")
+        self._explore_update_widen_pill()
+
+    def _explore_widen_needed(self):
+        """Span (deg) a wider Explore image needs to cover the view and every
+        visible frame, or None when the current image already does."""
+        v = self._explore_view
+        t = self._explore_target
+        if (t is None or v is None or v.get("img") is None
+                or v.get("target_id") != t["id"] or not self._explore_frame_pts):
+            return None
+        cpx = self._EXPLORE_CANVAS_PX
+        ppd = cpx / v["deg"] * _clamp_zoom(self._explore_zoom)
+        span = _widen_span(self._explore_frame_pts, cpx / 2, cpx / 2, cpx / 2, ppd)
+        if span <= v["deg"] * 1.01 or v["deg"] >= WIDEN_CAP * 0.99:
+            return None
+        return min(WIDEN_CAP, span * WIDEN_PAD)
+
+    def _explore_update_widen_pill(self):
+        """Show / hide the Explore widen pill for the current view."""
+        pill = getattr(self, "_explore_widen_pill", None)
+        if pill is None:
+            return
+        if self._explore_widen_busy == self._explore_widen_wait.token:
+            return                                   # a fetch is running — leave "loading…"
+        span = self._explore_widen_needed()
+        cpx = self._EXPLORE_CANVAS_PX
+        if span is not None:
+            self._explore_pill_mode = "widen"
+            self._style_widen_pill(pill, f"⤢ Load {span:.1f}° field")
+        elif (self._explore_target is not None and self._explore_frame_pts
+              and _points_off_view(self._explore_frame_pts, cpx, cpx)):
+            self._explore_pill_mode = "fit"       # off screen, still on the image
+            n = sum(1 for r in self._explore_rigs if r["visible"])
+            self._style_widen_pill(pill, "⊡ Fit to frames" if n > 1 else "⊡ Fit to frame")
+        else:
+            self._explore_pill_mode = None
+            pill.place_forget()
+            return
+        pill.place(in_=self.explore_canvas, relx=1.0, x=-62, y=10, anchor="ne")
+
+    def _explore_pill_click(self):
+        """The Explore pill: Fit when frames are just off screen, else load
+        a wider field."""
+        if getattr(self, "_explore_pill_mode", None) == "fit":
+            self._explore_fit()
+        else:
+            self._explore_widen()
+
+    def _explore_widen(self):
+        """Fetch a wider Explore image in the background; swap it in at the
+        same on-screen scale."""
+        span = self._explore_widen_needed()
+        t = self._explore_target
+        if span is None or t is None:
+            return
+        w = self._explore_widen_wait
+        token = self._dss_wait_begin(w)
+        self._dss_wait_begin(self._explore_wait)  # a slower original fetch can't land on top
+        self._explore_widen_busy = token
+        self._style_widen_pill(self._explore_widen_pill, f"⟳ loading {span:.1f}° field…", busy=True)
+        seq = self._explore_fetch_seq
+        target_id = t["id"]
+        fast_lane, slow_lane = _dss_fetch_plan(span)
+        w.target_id, w.survey_deg = target_id, span
+        self._dss_run_lanes(t, fast_lane, slow_lane, w, token,
+                            lambda img, deg: self._explore_widen_landed(target_id, seq, token, img, deg),
+                            lambda: self._explore_widen_failed(token))
+
+    def _explore_widen_landed(self, target_id, seq, token, img, deg):
+        """A wider Explore image arrived: show it whole (zoom 1.0×), scaling
+        the pan by old/(new×zoom) so every frame stays on the same stars."""
+        if token != self._explore_widen_wait.token or seq != self._explore_fetch_seq:
+            return
+        t = self._explore_target
+        v = self._explore_view
+        if t is None or t.get("id") != target_id or v is None:
+            return
+        self._explore_widen_busy = None
+        old = v.get("deg")
+        if not old or deg <= old * 1.01:
+            self._explore_widen_failed(token, "⚠ no wider field available")
+            return
+        k = old / (deg * (self._explore_zoom or 1.0))
+        self._explore_zoom = 1.0
+        self._explore_pan_x *= k
+        self._explore_pan_y *= k
+        self._explore_zoom_label.config(text=_zoom_text(self._explore_zoom))
+        self._explore_view = {"img": img, "deg": deg, "target_id": target_id}
+        self._explore_result_token = None
+        self._explore_redraw()
+
+    def _explore_widen_failed(self, token, text="⚠ wider field failed — retry"):
+        """The wider-field fetch came back empty: say so on the pill."""
+        if token != self._explore_widen_wait.token:
+            return
+        self._explore_widen_busy = None
+        self._style_widen_pill(self._explore_widen_pill, text)
+
+    def _explore_fit(self):
+        """⊡ — zoom so every visible frame is on screen."""
+        if self._explore_target is None or not self._explore_frame_pts:
+            return
+        cpx = self._EXPLORE_CANVAS_PX
+        z = _fit_zoom(self._explore_frame_pts, cpx / 2, cpx / 2, self._explore_zoom,
+                      cpx / 2, cpx / 2, margin=22)
+        self._explore_apply_zoom(z / self._explore_zoom)
 
     # ── Rotate / zoom ────────────────────────────────────────────────────
 
@@ -12357,11 +13039,16 @@ class AstroApp:
 
     def _explore_apply_zoom(self, factor):
         """Zoom pill's + / − buttons and scroll wheel — multiply zoom by
-        factor, clamp to 1.0-16.0, update the readout, then redraw
+        factor, clamp to ZOOM_MIN–ZOOM_MAX (pan scales with it), update the
+        readout, then redraw
         immediately (a button click is discrete, not a continuous drag,
         so there's no need to throttle this one)."""
-        self._explore_zoom = max(1.0, min(16.0, self._explore_zoom * factor))
-        self._explore_zoom_label.config(text=f"{self._explore_zoom:.1f}×")
+        old = self._explore_zoom or 1.0
+        self._explore_zoom = _clamp_zoom(old * factor)
+        k = self._explore_zoom / old
+        self._explore_pan_x *= k        # frames stay on the same patch of sky
+        self._explore_pan_y *= k
+        self._explore_zoom_label.config(text=_zoom_text(self._explore_zoom))
         self._explore_redraw()
 
     def _explore_mousewheel(self, event):
@@ -12389,7 +13076,7 @@ class AstroApp:
         self._explore_drag_start = (event.x, event.y)
         self._explore_rotating = self._explore_corner_hit(event.x, event.y)
         if self._explore_rotating:
-            cx, cy = self._explore_rot_centre
+            cx, cy = self._explore_rot_center
             self._explore_rot_a0 = math.degrees(math.atan2(event.y - cy, event.x - cx))
             self._explore_rot_pa0 = self._explore_pa_deg
 
@@ -12399,7 +13086,7 @@ class AstroApp:
         if not self._explore_dragging or self._explore_drag_start is None:
             return
         if getattr(self, "_explore_rotating", False):
-            cx, cy = self._explore_rot_centre
+            cx, cy = self._explore_rot_center
             a = math.degrees(math.atan2(event.y - cy, event.x - cx))
             # screen angle is clockwise-positive on this y-down canvas; PA
             # runs counter-clockwise (N toward E), hence the minus
@@ -12424,7 +13111,7 @@ class AstroApp:
         self._explore_drag_start = None
 
     def _explore_reset_view(self):
-        """Reset rotation, zoom, and pan to 0° / 1.0× / centred — leaves
+        """Reset rotation, zoom, and pan to 0° / 1.0× / centered — leaves
         analyzed rigs and the current target untouched."""
         self._explore_pa_deg = 0.0
         self._explore_zoom = 1.0
@@ -12491,8 +13178,8 @@ class AstroApp:
         walker / day-restore loop, the builder picks its palette from
         ``self.night_mode`` and ``_apply_night_mode`` rebuilds the cards on
         every toggle (same pattern as the plan card list).
-        The rig colour swatch and border are kept in both modes since they
-        map 1:1 to the frame colours on the canvas.
+        The rig color swatch and border are kept in both modes since they
+        map 1:1 to the frame colors on the canvas.
         """
         nm = getattr(self, "night_mode", False)
         card_bg    = "#2a0000" if nm else "#1e2d3e"
@@ -12633,7 +13320,7 @@ class AstroApp:
                 ToolTip(chip, "Save this setup as a named rig")
                 return chip
             if t is not None:
-                # Option C stat tiles: span (accent bar in the rig's colour)
+                # Option C stat tiles: span (accent bar in the rig's color)
                 # and area as big-number tiles, catalog size to the right.
                 # Too-big rigs get a single red span tile instead.
                 fr = self._target_framing(t, r["fov_w"], r["fov_h"])
@@ -12730,7 +13417,7 @@ class AstroApp:
         self._explore_redraw()
 
     def _explore_toggle_rig(self, key):
-        """Toggle a rig frame's visibility (its colour slot is retained)."""
+        """Toggle a rig frame's visibility (its color slot is retained)."""
         for r in self._explore_rigs:
             if r["key"] == key:
                 r["visible"] = not r["visible"]
@@ -12739,7 +13426,7 @@ class AstroApp:
         self._explore_ensure_image()   # span may shrink/grow with visibility
 
     def _explore_remove_rig(self, key):
-        """Remove a rig from the comparison, freeing its colour slot."""
+        """Remove a rig from the comparison, freeing its color slot."""
         self._explore_hilite = None
         self._explore_rigs = [r for r in self._explore_rigs if r["key"] != key]
         if self._explore_active_rig_key == key:
@@ -12945,7 +13632,7 @@ class AstroApp:
         self._kick_paint([self.explore_canvas, self.explore_search, self._explore_report_txt])
 
     def _explore_open_sky_map(self):
-        """Explore tab's "Show Sky Map" button — centres the map on
+        """Explore tab's "Show Sky Map" button — centers the map on
         whatever Explore currently has loaded, framed by the active rig's
         FOV (the one shown in the report panel) rather than the Frame
         dialog's own, separate, framing state. _explore_pa_deg is already a
@@ -12982,7 +13669,7 @@ class AstroApp:
     def _launch_sky_map(self, t, fovw_deg, fovh_deg, pa_deg, rig=None):
         """Shared sky-map launcher — feeds the embedded d3-celestial
         explorer (a pywebview window in a separate process) a target
-        centre, framed FOV, position angle and theme via a localhost URL.
+        center, framed FOV, position angle and theme via a localhost URL.
         Coordinates — not the object id — are passed, so Sharpless/Caldwell
         targets resolve correctly. Falls back to the default browser when
         pywebview/WebView2 is unavailable.
@@ -12995,7 +13682,7 @@ class AstroApp:
         if ra is None or dec is None:
             messagebox.showinfo(
                 "No Coordinates",
-                "This target has no coordinates to centre the sky map on.")
+                "This target has no coordinates to center the sky map on.")
             return
 
         skymap_dir = _resource_path("skymap")
@@ -13081,14 +13768,14 @@ class AstroApp:
                 "filter_mode": self.filter_mode.get()}
 
     def _skymap_rig_filter(self, rig):
-        """A sky-map rig dict's filter in saved-rig terms ("" for colour cameras)."""
+        """A sky-map rig dict's filter in saved-rig terms ("" for color cameras)."""
         if self._camera_is_color(rig.get("camera") or ""):
             return ""
         return rig.get("filter_mode") or rig.get("filter") or ""
 
     def _skymap_rig_info(self, rig):
         """Everything the map needs to draw/label a rig: name (saved rigs
-        only), label, gear, FOV and accent colour (same colour as its plan
+        only), label, gear, FOV and accent color (same color as its plan
         cards and timeline bars)."""
         scope, cam = rig.get("scope") or "", rig.get("camera") or ""
         red = self._red_str(rig.get("reduction"))
@@ -13422,11 +14109,11 @@ class AstroApp:
         """POST /api/tonight — the sky map's "Send framing → Tonight".
 
         Runs on a server thread.  Body: {name, ra, dec, pa, object, force}
-        where ra/dec is the frame centre (J2000 deg), pa the NINA sky PA and
+        where ra/dec is the frame center (J2000 deg), pa the NINA sky PA and
         object what the frame is framing ({kind:"target"} for the target the
         map was opened on, {kind:"dso", id, type, dim, common} for a map
         object — each with the map's ra/dec for it, since the frame may be
-        nudged off-centre — or null for a free field).
+        nudged off-center — or null for a free field).
 
         Commits exactly like the Frame dialog's Confirm: the rig the map was
         opened with, allow_update_framing=True (re-sending an already-planned
@@ -13446,8 +14133,8 @@ class AstroApp:
         name = self._clean_target_name(body.get("name")) or \
             self._clean_target_name((obj or {}).get("id")) or self._field_name(ra, dec)
         force = bool(body.get("force"))
-        # Where the map had the object the frame is on (the frame centre can
-        # be offset from it — a nudge to take in a neighbour).
+        # Where the map had the object the frame is on (the frame center can
+        # be offset from it — a nudge to take in a neighbor).
         try:
             obj_ra = float(obj["ra"]) % 360.0 if obj and obj.get("ra") is not None else ra
             obj_dec = float(obj["dec"]) if obj and obj.get("dec") is not None else dec
@@ -13469,8 +14156,8 @@ class AstroApp:
             on_object = t is not None
             if t is None:
                 # A sky-map-only object keeps its own position as the target
-                # (the frame centre becomes its framing); a free field is
-                # simply the frame centre.
+                # (the frame center becomes its framing); a free field is
+                # simply the frame center.
                 t = (self._make_custom_target(name, obj_ra, obj_dec, obj) if obj
                      else self._make_custom_target(name, ra, dec, None))
             filter_mode = rig.get("filter_mode") or self.filter_mode.get()
@@ -13547,7 +14234,7 @@ class AstroApp:
         except TimeoutError as exc:
             return {"ok": False, "error": f"Couldn't add it: {exc}."}
         verb = "framing updated in" if prep["existing"] else "added to"
-        self._skymap_log(f"Sky map -> plan: {t['id']} centre {ra:.5f},{dec:.5f} PA {pa} "
+        self._skymap_log(f"Sky map -> plan: {t['id']} center {ra:.5f},{dec:.5f} PA {pa} "
                          f"on {prep.get('scope')} / {prep.get('cam')} — {verb.split()[0]}")
         return {"ok": True, "id": t["id"],
                 "message": f"{t['id']} {verb} Tonight's Plan · {prep['scope']}"}
@@ -13649,8 +14336,8 @@ class AstroApp:
     def _skymap_api_plan(self):
         """GET /api/plan — tonight's plan for the map's planned framings: one
         item per target per rig (multi-filter rows collapse), at its framed
-        centre and rotation, with that rig's own FOV, label and accent
-        colour so every rig's framing draws at its true size."""
+        center and rotation, with that rig's own FOV, label and accent
+        color so every rig's framing draws at its true size."""
         def _get():
             rig = getattr(self, "_skymap_rig", None) or self._skymap_current_rig()
             rigs = self.data.get("settings", {}).get("rigs", [])
@@ -13729,7 +14416,7 @@ class AstroApp:
                     if not route.startswith("/api/"):
                         return super().do_GET()
                     if self.headers.get("X-LB-Key") != app._skymap_key:
-                        return self._json(403, {"ok": False, "error": "Not authorised."})
+                        return self._json(403, {"ok": False, "error": "Not authorized."})
                     qs = {k: v[0] for k, v in urllib.parse.parse_qs(self.path.partition("?")[2]).items()}
                     try:
                         if route == "/api/target":
@@ -13752,7 +14439,7 @@ class AstroApp:
                     if route not in ("/api/tonight", "/api/log", "/api/rig", "/api/saverig", "/api/prefs"):
                         return self.send_error(404)
                     if self.headers.get("X-LB-Key") != app._skymap_key:
-                        return self._json(403, {"ok": False, "error": "Not authorised."})
+                        return self._json(403, {"ok": False, "error": "Not authorized."})
                     try:
                         n = int(self.headers.get("Content-Length") or 0)
                         if n <= 0 or n > 65536:
@@ -14042,7 +14729,7 @@ class AstroApp:
 
     @staticmethod
     def _normalize_catalog_key(raw):
-        """Normalise a user-entered target string into a catalog lookup key.
+        """Normalize a user-entered target string into a catalog lookup key.
 
         Examples: '7293' → 'NGC7293', 'M042' → 'M42', 'NGC 224' → 'NGC224'.
         Input should already be ``.strip().upper().replace(" ", "")``.
@@ -14247,7 +14934,7 @@ class AstroApp:
                     continue
                 obj_type_raw = row.get('type', '').strip()
                 if obj_type_raw == "NonEx":
-                    continue          # catalogued object that doesn't exist
+                    continue          # cataloged object that doesn't exist
                 if obj_type_raw == "Dup":
                     # A second designation for an object listed elsewhere —
                     # becomes an alias of it (see load_target_catalog).
@@ -14449,7 +15136,7 @@ class AstroApp:
         toast.wm_overrideredirect(True)
         toast.attributes("-topmost", True)
 
-        # Position: centred horizontally, just below the header
+        # Position: centered horizontally, just below the header
         self.root.update_idletasks()
         rx = self.root.winfo_rootx()
         ry = self.root.winfo_rooty()
@@ -14587,10 +15274,16 @@ class AstroApp:
         # clicks, or forgetting LRGB was already added). Scope/camera alone
         # would also wrongly block that legitimate LRGB-then-SHO sequence
         # on one rig, so filter_mode has to be part of the key too.
-        existing = [pe for pe in self._plan_entries
+        same_set = [pe for pe in self._plan_entries
                     if pe["target_id"] == t["id"] and pe.get("scope") == scope_name
                     and pe.get("camera") == cam_name
                     and pe.get("filter_mode") == filter_mode]
+        existing = [pe for pe in same_set if self._same_reducer(pe.get("reduction"), reduction)]
+        # Planned on this scope + camera + filter set at ANOTHER reducer: a
+        # scope and camera shoot through one reducer at a time, so the add
+        # moves that entry to the new reducer (see _finish) rather than
+        # refusing it or planning the target twice.
+        moving = [] if existing else same_set
         if existing:
             if allow_update_framing:
                 # The target's already in tonight's plan (e.g. quick-added
@@ -14672,6 +15365,17 @@ class AstroApp:
                     default_alloc = 0.0
                 alloc_hrs = (default_alloc if default_alloc > 0
                              else (win_hrs if win_hrs > 0 else self._get_default_alloc_hrs()))
+                old = [pe for pe in moving if any(pe is e for e in self._plan_entries)]
+                keep = {}
+                if old:
+                    # Moving to the new reducer: keep its hours, schedule
+                    # slot and framing (a plain ＋ brings no framing of its own)
+                    alloc_hrs = sum(pe.get("allocated_hrs") or 0.0 for pe in old) or alloc_hrs
+                    keep["start_time"] = old[0].get("start_time") or ""
+                    if not allow_update_framing:
+                        keep.update(rotation_angle=old[0].get("rotation_angle", 0.0),
+                                    framed_ra_deg=old[0].get("framed_ra_deg"),
+                                    framed_dec_deg=old[0].get("framed_dec_deg"))
 
                 entry = {
                     "target_id":      t["id"],
@@ -14693,9 +15397,33 @@ class AstroApp:
                     "framed_ra_deg":  framed_ra_deg,
                     "framed_dec_deg": framed_dec_deg,
                 }
-                self._split_entry_into_plan(entry)
-                self._refresh_plan_tree()
-                self._show_toast(f"{t['id']} added to Tonight's Plan")
+                if not old:
+                    self._plan_card_selected = len(self._plan_entries)   # its first row
+                    self._split_entry_into_plan(entry)
+                    self._refresh_plan_tree()
+                    self._show_toast(f"{t['id']} added to Tonight's Plan")
+                else:
+                    entry.update(keep)
+                    before = [dict(e) for e in self._plan_entries]
+                    at = min(i for i, e in enumerate(self._plan_entries)
+                             if any(e is pe for pe in old))
+                    old_red = self._red_str(old[0].get("reduction"))
+                    self._plan_entries = [e for e in self._plan_entries
+                                          if not any(e is pe for pe in old)]
+                    n0 = len(self._plan_entries)
+                    self._split_entry_into_plan(entry)
+                    new_rows = self._plan_entries[n0:]
+                    del self._plan_entries[n0:]
+                    if entry.get("start_time"):
+                        for r in new_rows:          # same slot on the timeline
+                            r["start_time"] = entry["start_time"]
+                    self._plan_entries[at:at] = new_rows
+                    self._plan_card_selected = at
+                    self._gantt_preview = None
+                    self._gantt_push_undo(before)
+                    self._refresh_plan_tree()
+                    self._show_toast(f"{t['id']} moved to {self._red_str(reduction)} "
+                                     f"(was {old_red}) · Undo puts it back")
                 # Re-render the browsing grid's cards now that the entry has
                 # actually landed in _plan_entries, so the target's card
                 # flips from "＋" to "✓" reliably. This has to happen HERE,
@@ -14724,7 +15452,7 @@ class AstroApp:
             return None
 
     # ═══════════════════════════════════════════════════════════════════
-    # GANTT TIMELINE — schedule visualisation with draggable bars
+    # GANTT TIMELINE — schedule visualization with draggable bars
     # ═══════════════════════════════════════════════════════════════════
 
     def _gantt_show_note(self, msg):
@@ -14749,7 +15477,7 @@ class AstroApp:
     _G_RM     = 12     # right margin
 
     def _gantt_palette(self):
-        """Colours for the schedule timeline in the current theme."""
+        """Colors for the schedule timeline in the current theme."""
         if self.night_mode:
             return dict(bg="#0b0000", lane="#160303", lane_edge="#3a0a0a", lane_dark="#1f0505",
                         text="#cc2a2a", dim="#882222", grid="#2a0808", accent="#aa1a1a",
@@ -14842,7 +15570,7 @@ class AstroApp:
         return groups, lanes
 
     def _gantt_moon_spans(self, ax):
-        """(moon-up spans in continuous hours, illumination %) — memoised
+        """(moon-up spans in continuous hours, illumination %) — memoized
         per night so drags and resizes don't redo the Moon maths."""
         memo_key = (round(ax["lat"], 4), round(ax["lon"], 4), round(ax["d0"], 5))
         memo = self.__dict__.setdefault("_gantt_moon_memo", {})
@@ -15373,14 +16101,16 @@ class AstroApp:
                 if bx1 - bx0 < 4:
                     bx1 = bx0 + 4
                 is_drag = gi == self._gantt_drag_idx
-                outline = P["red"] if gi in clashing else (P["ink"] if is_drag else "")
+                is_sel = self._plan_card_selected in g["member_idxs"]
+                outline = (P["red"] if gi in clashing
+                           else P["text"] if is_sel else (P["ink"] if is_drag else ""))
                 if ghost:
                     self._g_rrect(bx0, by0, bx1, by1, 7, fill=P["lane"], outline=blk,
                                   width=2, dash=(5, 3))
                     ink = blk
                 else:
-                    self._g_rrect(bx0, by0, bx1, by1, 7, fill=blk,
-                                  outline=outline, width=2 if outline else 1)
+                    self._g_rrect(bx0, by0, bx1, by1, 7, fill=blk, outline=outline,
+                                  width=(3 if is_sel else 2) if outline else 1)
                     ink = P["ink"] if not self.night_mode else "#e0b0b0"
                 if b > g["we"] + 1e-6:      # part past the window end
                     self._g_rrect(bx1, by0 + 2, clampx(h_to_x(b)), by1 - 2, 5, fill="",
@@ -15499,6 +16229,10 @@ class AstroApp:
             return
         idx, start_h = self._gantt_hit(event.x, event.y)
         if idx is not None:
+            # select the block (the Inspector follows on release)
+            g = self._gantt_groups[idx]
+            if g.get("member_idxs"):
+                self._plan_card_selected = g["member_idxs"][0]
             self._gantt_drag_idx      = idx
             self._gantt_drag_x0       = event.x
             self._gantt_drag_start_h0 = start_h
@@ -15581,177 +16315,6 @@ class AstroApp:
         else:
             cv.delete("legend")
             cv.itemconfig(item, text=self._gantt_hover_text(idx), fill=P["text"])
-
-    def _plan_load_target(self, event):
-        """Double-click in Tonight's Plan: edit allocated hours and/or sub-exposure for that row."""
-        idx = self._plan_card_selected
-        if idx is None or idx < 0 or idx >= len(self._plan_entries):
-            return
-
-        entry_idx = idx
-        e = self._plan_entries[entry_idx]
-
-        dlg = tk.Toplevel(self.root)
-        dlg.title(f"Edit — {e['target_id']}")
-        dlg.resizable(False, False)
-        # transient() + an explicit grab_release() before destroy() (see
-        # _close() below) — every other modal dialog in this file sets
-        # transient(), this one didn't, and skipping it is a known way for
-        # a Toplevel's grab to end up in a bad state once a *second* modal
-        # (the sync-across-filters messagebox below) is opened and closed
-        # on top of it. That's the likely cause of the app becoming
-        # unresponsive after a second edit-dialog round-trip.
-        dlg.transient(self.root)
-        dlg.grab_set()
-
-        def _close():
-            dlg.grab_release()
-            dlg.destroy()
-
-        ttk.Label(dlg, text=f"{e['target_id']}",
-                  font=("Helvetica", 12, "bold")).grid(row=0, column=0, columnspan=2,
-                  padx=16, pady=(14, 2), sticky="w")
-        if e.get("common"):
-            ttk.Label(dlg, text=e["common"],
-                      font=("Helvetica", 9), foreground="#aaaaaa").grid(
-                      row=1, column=0, columnspan=2, padx=16, pady=(0, 10), sticky="w")
-
-        ttk.Label(dlg, text="Allocated hours:").grid(row=2, column=0, padx=(16, 8), pady=6, sticky="e")
-        hrs_var = tk.StringVar(value=f"{e['allocated_hrs']:.2f}")
-        hrs_entry = ttk.Entry(dlg, textvariable=hrs_var, width=10)
-        hrs_entry.grid(row=2, column=1, padx=(0, 16), pady=6, sticky="w")
-        hrs_entry.focus_set()
-
-        ttk.Label(dlg, text="Sub-exposure (s):").grid(row=3, column=0, padx=(16, 8), pady=6, sticky="e")
-        exp_var = tk.StringVar(value=f"{e['exp_s']:.1f}")
-        exp_entry = ttk.Entry(dlg, textvariable=exp_var, width=10)
-        exp_entry.grid(row=3, column=1, padx=(0, 16), pady=6, sticky="w")
-
-        ttk.Label(dlg, text="Start time (HH:MM):").grid(row=4, column=0, padx=(16, 8), pady=6, sticky="e")
-        st_default = e.get("start_time") or e.get("win_start") or ""
-        st_var = tk.StringVar(value=st_default)
-        st_entry = ttk.Entry(dlg, textvariable=st_var, width=10)
-        st_entry.grid(row=4, column=1, padx=(0, 16), pady=6, sticky="w")
-        ToolTip(st_entry, "Or drag the bar in the Schedule Timeline\nto set this visually.")
-
-        # Position angle used to have its own editable field here, but it's
-        # captured by framing (Frame dialog / sky map) and isn't something
-        # meant to be hand-typed per plan entry — removed per Jerry's request.
-        # (Whatever rotation_angle the entry already has, from framing, is
-        # left untouched — _apply() below no longer writes to it.)
-
-        def _apply():
-            try:
-                try:
-                    new_hrs = float(hrs_var.get())
-                    new_exp = float(exp_var.get())
-                    if new_hrs <= 0 or new_exp <= 0:
-                        raise ValueError
-                except ValueError:
-                    messagebox.showerror("Invalid", "Both values must be positive numbers.", parent=dlg)
-                    return
-                # Validate start time if provided
-                new_st = st_var.get().strip()
-                if new_st:
-                    try:
-                        parts = new_st.split(":")
-                        if len(parts) != 2 or not (0 <= int(parts[0]) <= 23) or not (0 <= int(parts[1]) <= 59):
-                            raise ValueError
-                        new_st = f"{int(parts[0]):02d}:{int(parts[1]):02d}"
-                    except (ValueError, IndexError):
-                        messagebox.showerror("Invalid", "Start time must be HH:MM (e.g. 21:30).", parent=dlg)
-                        return
-                new_subs  = int(new_hrs * 3600.0 / new_exp)
-                new_int_h = round((new_subs * new_exp) / 3600.0, 2)
-                old_exp   = e.get("exp_s")
-                old_alloc = e.get("allocated_hrs")
-                new_exp_r   = round(new_exp, 1)
-                new_hrs_r   = round(new_hrs, 2)
-                exp_changed   = old_exp is None or abs(new_exp_r - round(float(old_exp), 1)) > 1e-9
-                alloc_changed = old_alloc is None or abs(new_hrs_r - round(float(old_alloc), 2)) > 1e-9
-                e["allocated_hrs"] = new_hrs_r
-                e["exp_s"]         = new_exp_r
-                e["n_subs"]        = new_subs
-                e["total_int_hrs"] = new_int_h
-                e["start_time"]    = new_st
-
-                # LRGB/narrowband targets split into one plan entry per
-                # filter (see _split_entry_into_plan) — allocated time and
-                # sub-exposure length are each normally kept the same
-                # across every filter WITHIN ONE FILTER SET, so offer to
-                # sync whichever one just changed rather than leaving the
-                # other filters on their old values. Restricted to
-                # siblings sharing this entry's filter_mode: a rig can
-                # carry more than one filter set now (e.g. an LRGB set and
-                # a separate SHO set on the same mono camera), and editing
-                # an LRGB filter should never offer to also touch the SHO
-                # filters (or vice versa) — they're different sessions with
-                # their own timing even though they're on the same rig.
-                fm = e.get("filter_mode")
-
-                if alloc_changed:
-                    siblings = [s for s in self._plan_entries
-                                if s is not e and s["target_id"] == e["target_id"]
-                                and s.get("scope", "") == e.get("scope", "")
-                                and s.get("camera", "") == e.get("camera", "")
-                                and s.get("filter_mode") == fm
-                                and round(float(s.get("allocated_hrs", 0.0) or 0.0), 2) != new_hrs_r]
-                    if siblings and messagebox.askyesno(
-                            "Match Allocated Time Across Filters",
-                            f"Apply {new_hrs_r:.2f}h allocated time to the other "
-                            f"{len(siblings)} filter(s) on {e['target_id']} too?\n\n"
-                            f"Each filter keeps its own sub-exposure length — only "
-                            f"the allocated hours (and the sub count/integration "
-                            f"time it implies) changes.",
-                            parent=dlg):
-                        for s in siblings:
-                            s["allocated_hrs"] = new_hrs_r
-                            s_exp = float(s.get("exp_s", 0.0) or 0.0) or new_exp_r
-                            s_subs = int(new_hrs_r * 3600.0 / s_exp)
-                            s["n_subs"] = s_subs
-                            s["total_int_hrs"] = round((s_subs * s_exp) / 3600.0, 2)
-
-                if exp_changed:
-                    siblings = [s for s in self._plan_entries
-                                if s is not e and s["target_id"] == e["target_id"]
-                                and s.get("scope", "") == e.get("scope", "")
-                                and s.get("camera", "") == e.get("camera", "")
-                                and s.get("filter_mode") == fm
-                                and round(float(s.get("exp_s", 0.0) or 0.0), 1) != new_exp_r]
-                    if siblings and messagebox.askyesno(
-                            "Match Sub-Exposure Across Filters",
-                            f"Apply {new_exp_r:.1f}s sub-exposures to the other "
-                            f"{len(siblings)} filter(s) on {e['target_id']} too?\n\n"
-                            f"Each filter keeps its own allocated hours — only "
-                            f"the sub-exposure length changes.",
-                            parent=dlg):
-                        for s in siblings:
-                            s["exp_s"] = new_exp_r
-                            s_subs = int((s.get("allocated_hrs", 0.0) or 0.0) * 3600.0 / new_exp_r)
-                            s["n_subs"] = s_subs
-                            s["total_int_hrs"] = round((s_subs * new_exp_r) / 3600.0, 2)
-
-                _close()
-                self._refresh_plan_tree()
-            except Exception as exc:
-                # Never let an unhandled exception unwind out of a Tk
-                # callback while this dialog's grab (and the sync
-                # messagebox's nested grab) are still being torn down —
-                # surface it instead of leaving the dialog half-closed.
-                try:
-                    _close()
-                except Exception:
-                    pass
-                messagebox.showerror("Update Failed",
-                    f"Could not apply the change.\n\nDetail: {exc}")
-
-        btn_row = ttk.Frame(dlg)
-        btn_row.grid(row=5, column=0, columnspan=2, padx=16, pady=(10, 14))
-        ttk.Button(btn_row, text="OK", command=_apply).pack(side="left", padx=(0, 8))
-        ttk.Button(btn_row, text="Cancel", command=_close).pack(side="left")
-        dlg.bind("<Return>", lambda ev: _apply())
-        dlg.bind("<Escape>", lambda ev: _close())
-        self._theme_popup(dlg)
 
     # ═══════════════════════════════════════════════════════════════════
     # SEARCH SUGGESTIONS — floating auto-complete popup
@@ -15890,7 +16453,7 @@ class AstroApp:
 
             # Type badge
             obj_type = t.get("obj_type", "Other")
-            # Same colour as the type chip on the grid rows (_TYPE_CHIP).
+            # Same color as the type chip on the grid rows (_TYPE_CHIP).
             badge_color = self._TYPE_CHIP.get(obj_type, self._TYPE_CHIP_DEFAULT)[1]
             badge_bg = "#2a3520" if "Nebula" in obj_type else (
                 "#1e2a3a" if obj_type == "Galaxy" else "#2a2035" if "Cluster" in obj_type else "#222830")
@@ -16199,7 +16762,7 @@ class AstroApp:
                     f"A {kind} named '{match}' already exists — choose another name.")
                 return False
             if match == editing:
-                # Only the capitalisation/spacing changed — same record, renamed.
+                # Only the capitalization/spacing changed — same record, renamed.
                 del store[editing]
                 self._rename_gear_refs(kind, editing, new_name)
                 store[new_name] = record

@@ -34,18 +34,24 @@
   var q = new URLSearchParams(window.location.search);
   function num(k, d) { var v = parseFloat(q.get(k)); return isFinite(v) ? v : d; }
   function str(k, d) { var v = q.get(k); return (v === null || v === "") ? d : v; }
+  // Opened on its own (no ra/dec in the link — e.g. during development) the
+  // map shows a sample target, the Cave Nebula. Launched by the app, an
+  // empty name / common name / catalog means the target has none — it must
+  // never inherit the sample's (IC 1396 was labelled "Cave Nebula").
+  var standalone = !q.has("ra");
+  function demo(k, d) { var v = q.get(k); return v ? v : (standalone ? d : ""); }
 
   var TARGET = {
     ra:      num("ra", 344.475),     // Sh2-155 ≈ 22h57m54s
     dec:     num("dec", 62.51),      //           +62°31′
-    name:    str("name", "Sh2-155"),
-    common:  str("common", "Cave Nebula"),
-    catalog: str("catalog", "Sharpless"),
+    name:    demo("name", "Sh2-155"),
+    common:  demo("common", "Cave Nebula"),
+    catalog: demo("catalog", "Sharpless"),
     fovw:    num("fovw", 1.4),       // sensor FOV width  (deg)
     fovh:    num("fovh", 0.9),       // sensor FOV height (deg)
     pa:      num("pa", 11),          // position angle    (deg, NINA/IAU: N→E)
     rig:     str("rig", ""),         // active rig label: saved rig name, else "scope · camera"
-    rigColor: str("rigcolor", ""),   // rig accent colour (same as its plan cards / timeline bars)
+    rigColor: str("rigcolor", ""),   // rig accent color (same as its plan cards / timeline bars)
     apiKey:  str("key", "")          // per-launch token for the app's /api (empty = standalone)
   };
   var themeName = str("theme", "day");
@@ -125,8 +131,8 @@
   var INIT_MAG = Math.min(CATALOG.maglimit, 9);
 
   /* ---------- 2. Theme palettes ---------------------------------- */
-  // Each palette carries both the page-chrome CSS vars and the colours
-  // fed into the d3-celestial config so the sky itself recolours too.
+  // Each palette carries both the page-chrome CSS vars and the colors
+  // fed into the d3-celestial config so the sky itself recolors too.
   var THEMES = {
     day: {
       css: {
@@ -168,10 +174,10 @@
   };
   var T = THEMES[themeName] || THEMES.day;
 
-  // Rig accent colours come from the app (one per scope + camera, matching
+  // Rig accent colors come from the app (one per scope + camera, matching
   // Tonight's Plan cards and timeline bars).  Night theme keeps the hue but
   // pulls it well down toward the red-black sky so it can't blow dark
-  // adaptation.  Falls back to the theme colour when a rig has none.
+  // adaptation.  Falls back to the theme color when a rig has none.
   function rigInk(hex, fallback) {
     var m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ""));
     if (!m) return fallback || T.frame;
@@ -227,7 +233,7 @@
   function pad(n) { return (n < 10 ? "0" : "") + n; }
 
   /* ---------- 4. FOV-frame geometry ----------------------------- *
-   * Tangent-plane offset (xe east, yn north, degrees) from a centre,
+   * Tangent-plane offset (xe east, yn north, degrees) from a center,
    * rotated by position angle (NINA/IAU convention: measured from North
    * through East), projected back to internal [lon, lat].  Accurate enough
    * for camera-sized frames.  frameRing() subdivides each edge so large
@@ -299,7 +305,7 @@
    * (all LBN / Sharpless / RCW / Cederblad).  And even a numeric 999 is only
    * drawn when sqrt(size′) exceeds the magnitude limit, i.e. only huge
    * clouds.  This pass draws those objects with the engine's own symbol
-   * shapes, colours and size formula, honouring the deep-sky type toggles.
+   * shapes, colors and size formula, honoring the deep-sky type toggles.
    * (Registered before the label engine reads the sky, after engine DSOs.) */
   function engineSkips(p, limit) {
     if (p.mag === 999) return !(Math.sqrt(parseInt(p.dim, 10)) > limit);   // numeric: engine's own rule
@@ -340,13 +346,13 @@
   /* ---------- 6. Frame composer ---------------------------------- *
    * The rig's FOV frame is live on the map: drag inside it to move it,
    * drag the knob above its top edge to rotate it (or type a PA).  The
-   * drag is free — no snapping — and the frame's exact centre is what's
+   * drag is free — no snapping — and the frame's exact center is what's
    * sent.  The frame stays "on" the object it was placed on (the launched
    * target, or via a card's "Frame here") while that object is still
    * inside it, so a nudge is an offset framing of that object; once the
    * object leaves the frame it becomes a custom field ("Field J2058+4420").
    * Right-click "Frame this spot" always starts a field.  "Send framing"
-   * posts centre / PA / name to the app, which adds it to Tonight's Plan
+   * posts center / PA / name to the app, which adds it to Tonight's Plan
    * exactly like the Frame dialog's Confirm (same rig, same duplicate
    * handling — re-sending an already-planned target updates its framing).
    *
@@ -360,7 +366,7 @@
     function norm(a) { a = a % 360; return a < 0 ? a + 360 : a; }
     function lonToRa(l) { return l < 0 ? l + 360 : l; }
 
-    // Frame state.  "snap" is the object the frame is framing (its centre
+    // Frame state.  "snap" is the object the frame is framing (its center
     // may be offset from it), with the map's position for that object:
     //   { kind: "target", id, ra, dec }                     — the launched target
     //   { kind: "dso", id, type, dim, common, ra, dec }     — a sky-map object
@@ -384,7 +390,7 @@
       return Celestial.mapProjection(c);
     }
 
-    // Screen geometry of the frame: polygon, centre, top-edge midpoint, knob.
+    // Screen geometry of the frame: polygon, center, top-edge midpoint, knob.
     function geom() {
       if (!enabled) return null;
       var ctr = project([raToLon(st.ra), st.dec]);
@@ -420,7 +426,7 @@
       return null;
     }
 
-    // Position angle (N→E) of a screen point around the frame centre, from
+    // Position angle (N→E) of a screen point around the frame center, from
     // the projected North and East directions there — independent of the
     // projection's handedness, so it matches frameOffset()'s convention.
     function paAt(pt) {
@@ -442,7 +448,7 @@
       var p = project([raToLon(obj.ra), obj.dec]);
       return !!p && inPoly(p, g.poly);
     }
-    // Frame centre's offset from the object it's on, in arcminutes.
+    // Frame center's offset from the object it's on, in arcminutes.
     function offsetArcmin() {
       if (!st.snap) return 0;
       var dRa = (((st.ra - st.snap.ra) + 540) % 360 - 180) * Math.cos(st.dec * D2R);
@@ -458,7 +464,7 @@
       var ink = frameInk();
       ctx.save();
       ctx.globalAlpha = 1;
-      // Frame — in the rig's own colour, so it reads as "this rig"
+      // Frame — in the rig's own color, so it reads as "this rig"
       var flash = performance.now() < flashUntil;
       ctx.strokeStyle = ink; ctx.lineWidth = drag ? 2 : flash ? 2.8 : 1.7;
       ctx.setLineDash(drag || flash ? [] : [6, 4]);
@@ -473,14 +479,14 @@
       ctx.beginPath(); ctx.moveTo(g.top[0], g.top[1]); ctx.lineTo(g.knob[0], g.knob[1]); ctx.stroke();
       ctx.fillStyle = drag && drag.mode === "rot" ? ink : T.sky;
       ctx.beginPath(); ctx.arc(g.knob[0], g.knob[1], 5, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
-      // Centre tick (only once the frame has left the target's reticle)
+      // Center tick (only once the frame has left the target's reticle)
       if (!st.snap || st.snap.kind !== "target") {
         ctx.beginPath();
         ctx.moveTo(g.ctr[0] - 5, g.ctr[1]); ctx.lineTo(g.ctr[0] + 5, g.ctr[1]);
         ctx.moveTo(g.ctr[0], g.ctr[1] - 5); ctx.lineTo(g.ctr[0], g.ctr[1] + 5);
         ctx.stroke();
       }
-      // Offset framing: a faint tether from the centre to the object it's on
+      // Offset framing: a faint tether from the center to the object it's on
       if (st.snap && offsetArcmin() >= 0.5) {
         var op = project([raToLon(st.snap.ra), st.snap.dec]);
         if (op) {
@@ -717,8 +723,8 @@
     }
 
     /* --- rig menu: switch the frame's rig, or save an unsaved setup --- */
-    // Switching keeps the frame's centre, angle and name — only its size,
-    // colour and tag change — and the app makes the same rig active on
+    // Switching keeps the frame's center, angle and name — only its size,
+    // color and tag change — and the app makes the same rig active on
     // Tonight's Plan (so a Send lands on the rig you see).
     function setRig(info) {
       if (!info) return;
@@ -887,7 +893,7 @@
   });
 
   // RA (hours) / Dec (degrees) markers, set off toward the lower-left.
-  // Returns [{text, x, y}] in screen px (centre-aligned).
+  // Returns [{text, x, y}] in screen px (center-aligned).
   function gridMarkers() {
     var out = [];
     if (!GRIDON) return out;
@@ -971,7 +977,7 @@
    * Click an object (or a row in the pinned lens) → its card: tonight's
    * altitude curve with the best window, moon, how it fits the rig frame,
    * and "⌖ Frame here" (puts the composer frame on it) / "＋ Tonight"
-   * (adds it centred, PA 0 — the same neutral add as the app's target
+   * (adds it centered, PA 0 — the same neutral add as the app's target
    * cards).  Planned targets get a ✓ label and, for this rig, a ghost of
    * their framing.  Right-click: frame this spot / pin the lens.        */
   function lonToRa0(l) { return l < 0 ? l + 360 : l; }
@@ -1018,7 +1024,7 @@
     }
     // Screen positions, computed once per label paint.  idHit: some map
     // object (or the target) carries this plan's ID, so position matching
-    // is off for it — a neighbour sitting under its centre isn't it.
+    // is off for it — a neighbor sitting under its center isn't it.
     function prep(snapshot) {
       pts = [];
       var ids = {};
@@ -1034,7 +1040,7 @@
     }
     // Is a map object planned?  Its ID, or — only for a plan whose ID no
     // map object has (M 31 on the map vs NGC0224 in the plan) — the plan's
-    // centre sitting right on it.
+    // center sitting right on it.
     function match(id, x, y) {
       var k = compactId(id), i;
       for (i = 0; i < pts.length; i++) if (pts[i].key === k) return pts[i];
@@ -1044,7 +1050,7 @@
       return null;
     }
     // Planned framings: every rig's, each at its own FOV and in its own
-    // accent colour, tagged "✓ planned · <rig>" — so a framing sent earlier
+    // accent color, tagged "✓ planned · <rig>" — so a framing sent earlier
     // on another rig can never be mistaken for the live frame.
     var hidden = PREFS.hidePlanned === true, tags = [];
     var hideEl = document.getElementById("cmp-hide");
@@ -1233,7 +1239,7 @@
       h += '<div class="kact">' +
            '<span class="cbtn' + (TARGET.fovw > 0 ? "" : " off") + '" data-act="frame" title="Put the rig frame on it — then drag / rotate and Send framing">⌖ Frame here</span>' +
            (mine.length ? '<span class="cbtn done" title="Already in Tonight\'s Plan on this rig — use Frame here to change its framing">✓ In Tonight · ' + escHtml(mine[0].filter_mode || "planned") + "</span>"
-                        : '<span class="cbtn pri' + (canAct ? "" : " off") + '" data-act="add" title="Add centred, PA 0°, with this rig">＋ Tonight</span>') +
+                        : '<span class="cbtn pri' + (canAct ? "" : " off") + '" data-act="add" title="Add centered, PA 0°, with this rig">＋ Tonight</span>') +
            "</div>";
       el.innerHTML = h;
     }
@@ -1423,7 +1429,7 @@
         var survey = /^(LBN|LDN|B|RCW|Ced|Cr|Tr|Mel|St|Do|Be|Ru|PGC|UGC|ESO|PK)\s?\d|^SNR\b/.test(id);
         var mag = survey ? null : num(p.mag); if (mag === 999) mag = null;
         var dim = num(String(p.dim || "").split("x")[0]);
-        // Effective magnitude for priority: catalogue mag, or for mag-less
+        // Effective magnitude for priority: catalog mag, or for mag-less
         // extended nebulae a size-based stand-in (bigger = more prominent).
         var eff = mag !== null ? mag
                 : dim ? Math.max(4, 12 - 2 * Math.log(dim / 15) / Math.LN2) : 13;
@@ -1498,7 +1504,7 @@
       if (!(key in wcache)) { ctx.font = font; wcache[key] = ctx.measureText(text).width; }
       return wcache[key];
     }
-    // Map-label text with a sky-coloured halo, so names stay readable over
+    // Map-label text with a sky-colored halo, so names stay readable over
     // DSO symbols, constellation lines and the Milky Way.
     function haloText(text, x, y, font, fill, alpha) {
       ctx.font = font;
@@ -1542,7 +1548,7 @@
     var pinned = null;         // sky coords [lon, lat] when pinned
     var dragging = false;
 
-    function lensCentre() {
+    function lensCenter() {
       if (!S.lens) return null;
       if (pinned) {
         if (!Celestial.clip(pinned)) return null;
@@ -1643,7 +1649,7 @@
       noGo = noGo.concat(Plan.tagBoxes());                        // planned-framing tags
 
       // 1. Lens claims its space first.
-      var Lc = lensCentre(), lens = null;
+      var Lc = lensCenter(), lens = null;
       lastLens = null;
       if (Lc) {
         lens = layoutLens(s, Lc);
@@ -1671,7 +1677,7 @@
       // Reticle ring is a no-label zone for everything else.
       if (s.target) boxes.push([s.target[0] - 24, s.target[1] - 24, 48, 48]);
 
-      // 3. RA/Dec grid markers (centre-aligned, fixed position).
+      // 3. RA/Dec grid markers (center-aligned, fixed position).
       ctx.font = FONT.grid;
       s.grid.forEach(function (g) {
         var w = tw(FONT.grid, g.text), b = [g.x - w / 2, g.y - 6, w, 12];
@@ -1680,7 +1686,7 @@
         haloText(g.text, b[0], b[1], FONT.grid, T.conName, 1);
       });
 
-      // 4. Constellation names (centre-aligned at their anchor).
+      // 4. Constellation names (center-aligned at their anchor).
       if (S.cons) {
         s.cons.slice().sort(function (a, b) { return a.rank - b.rank; }).forEach(function (c) {
           var f = FONT.con[c.rank - 1], w = tw(f, c.text), h = 14 - c.rank;
@@ -1803,7 +1809,7 @@
 
       // Footer chip: overflow count / pinned state / empty lens
       var note = [];
-      if (!lens.count) note.push("nothing labelled here");
+      if (!lens.count) note.push("nothing labeled here");
       if (lens.extra) note.push("+" + lens.extra + " more — zoom in");
       if (pinned) note.push("pinned · Esc");
       if (note.length) {
@@ -2061,7 +2067,7 @@
 
   document.getElementById("tb-theme").addEventListener("click", function () {
     // Test-only theme flip: simplest reliable path is a full reload with the
-    // other theme, since several colours live in the (reload-only) config.
+    // other theme, since several colors live in the (reload-only) config.
     var next = (themeName === "day") ? "night" : "day";
     q.set("theme", next);
     window.location.search = q.toString();
@@ -2109,7 +2115,7 @@
   // starts in a 0×0 or tiny viewport: the first map came up empty and only a
   // second open (window already sized) showed stars and DSOs.  So: wait for
   // a usable, settled size (bounded), and on any later size change rebuild
-  // at the new size, keeping the view's centre and zoom.
+  // at the new size, keeping the view's center and zoom.
   var displayed = false, lastW = 0, lastH = 0, rebuilds = 0, lastBuild = 0;
   function show(keepView) {
     var el = document.getElementById("celestial-map");
@@ -2156,7 +2162,7 @@
   })();
 
   // Rebuild on size change (debounced).  Also catches the WebView2 window
-  // being resized/maximised by the host right after the page loaded.
+  // being resized/maximized by the host right after the page loaded.
   var rt;
   function onResize() {
     if (!displayed) return;
