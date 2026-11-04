@@ -57,7 +57,7 @@ from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
 from PIL import Image, ImageTk
 
-__version__ = "2.3.0"
+__version__ = "2.4.0"
 
 # ── Update checking (GitHub Releases) ──────────────────────────────────────
 # The app is distributed solely through GitHub Releases, so the public,
@@ -354,6 +354,63 @@ class ToolTip:
             self._win = None
 
 
+class ScoreTip:
+    """Hover popover for a tonight-score ring: a title line and one bar per
+    factor. ``content()`` returns (title, [(label, part 0–1 or None, text)])
+    and is called on each hover, so it always reflects the current data."""
+    def __init__(self, widget, content, is_night=lambda: False):
+        self.widget, self.content, self.is_night = widget, content, is_night
+        self._win = None
+        widget.bind("<Enter>", self._show, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<Destroy>", self._hide, add="+")
+
+    def _show(self, event=None):
+        if self._win:
+            return
+        title, lines = self.content()
+        x = self.widget.winfo_rootx() + self.widget.winfo_width() + 8
+        y = self.widget.winfo_rooty() - 6
+        self._win = ScoreTip.popup(self.widget, x, y, title, lines, self.is_night())
+
+    @staticmethod
+    def popup(parent, x, y, title, lines, nm):
+        """Build the breakdown popup at screen (x, y); returns its Toplevel."""
+        bg, edge, tx, mu, track = (("#140000", "#661111", "#ff5555", "#aa2222", "#2a0808") if nm
+                                   else ("#0b1520", "#38bdf8", "#e6edf5", "#8ea3b8", "#1c2b3d"))
+        tw = tk.Toplevel(parent)
+        tw.wm_overrideredirect(True)
+        tw.wm_geometry(f"+{x}+{y}")
+        tw.configure(bg=edge)
+        inner = tk.Frame(tw, bg=bg)
+        inner.pack(padx=1, pady=1)
+        tk.Label(inner, text=title, bg=bg, fg=tx, font=("Helvetica", 10, "bold"),
+                 anchor="w").pack(fill="x", padx=10, pady=(8, 4))
+        for label, part, text in lines:
+            row = tk.Frame(inner, bg=bg)
+            row.pack(fill="x", padx=10, pady=2)
+            tk.Label(row, text=label, bg=bg, fg=mu, width=8, anchor="w",
+                     font=("Helvetica", 9)).pack(side="left")
+            bar = tk.Canvas(row, width=70, height=6, bg=bg, highlightthickness=0)
+            bar.pack(side="left", padx=(0, 8))
+            bar.create_rectangle(0, 0, 70, 6, fill=track, outline="")
+            if part is not None and part > 0:
+                if nm:
+                    col = "#ff4040" if part >= 0.8 else "#b04010" if part >= 0.5 else "#661111"
+                else:
+                    col = "#4ade80" if part >= 0.8 else "#fbbf24" if part >= 0.5 else "#f87171"
+                bar.create_rectangle(0, 0, max(2, 70 * part), 6, fill=col, outline="")
+            tk.Label(row, text=text, bg=bg, fg=tx, anchor="w",
+                     font=("Helvetica", 9)).pack(side="left")
+        tk.Frame(inner, bg=bg, height=6).pack()
+        return tw
+
+    def _hide(self, event=None):
+        if self._win:
+            self._win.destroy()
+            self._win = None
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # ROTATOR TAPE (position-angle control)
 # ═══════════════════════════════════════════════════════════════════════
@@ -429,6 +486,119 @@ def _free_gaps(busy, lo, hi):
     if cur < hi:
         gaps.append((cur, hi))
     return gaps
+
+
+CLOUD_API = "https://api.open-meteo.com/v1/forecast"
+CLOUD_TTL_S, CLOUD_FAIL_TTL_S = 3600, 600
+CLEAR_MAX_PCT = 25              # an hour at or under this much cloud counts as clear
+
+
+def cloud_url(lat, lon, start_date, end_date):
+    """Open-Meteo request for hourly cloud cover (UTC unix times)."""
+    q = urllib.parse.urlencode({
+        "latitude": f"{float(lat):.4f}", "longitude": f"{float(lon):.4f}",
+        "hourly": "cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high",
+        "timeformat": "unixtime", "timezone": "GMT",
+        "start_date": start_date, "end_date": end_date})
+    return f"{CLOUD_API}?{q}"
+
+
+def parse_clouds(js):
+    """Open-Meteo JSON → [(unix, total, low, mid, high)], skipping hours
+    with no total. Raises ValueError on an error reply."""
+    if not isinstance(js, dict) or js.get("error"):
+        raise ValueError((js or {}).get("reason") or "bad reply")
+    h = js.get("hourly") or {}
+    t = h.get("time") or []
+    cols = [h.get(k) or [None] * len(t) for k in
+            ("cloud_cover", "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high")]
+    out = []
+    for i, ts in enumerate(t):
+        tot = cols[0][i] if i < len(cols[0]) else None
+        if ts is None or tot is None:
+            continue
+        out.append((int(ts), float(tot)) + tuple(
+            (float(c[i]) if i < len(c) and c[i] is not None else None) for c in cols[1:]))
+    return out
+
+
+def clear_stretch(hours, lo, hi, limit=CLEAR_MAX_PCT):
+    """Longest run of whole hours (start_h, total%) at or under ``limit``
+    inside [lo, hi], as (start, end) — or None (no clear hour)."""
+    best, cur = None, None
+    for h0, tot in sorted(hours):
+        a, b = max(h0, lo), min(h0 + 1.0, hi)
+        if b <= a:
+            continue
+        if tot <= limit:
+            cur = (cur[0], b) if cur and abs(cur[1] - a) < 1e-6 else (a, b)
+            if best is None or cur[1] - cur[0] > best[1] - best[0] + 1e-9:
+                best = cur
+        else:
+            cur = None
+    return best
+
+
+DROP_STEP_H = 5.0 / 60.0       # drops snap to 5 minutes
+DROP_MIN_GAP_H = 0.25          # a gap shorter than this can't take a drop
+SUGGEST_MIN_GAP_H = 0.75       # gaps this long get suggestion chips
+
+
+def _snap_into(start, dur, lo, hi, step=DROP_STEP_H):
+    """Snap ``start`` to the step grid, keeping [start, start+dur] inside
+    [lo, hi] (falls back to the edge itself when no grid point fits)."""
+    s_ = round(start / step) * step
+    if s_ < lo - 1e-9:
+        s_ = math.ceil(lo / step - 1e-9) * step
+    if s_ + dur > hi + 1e-9:
+        s_ = math.floor((hi - dur) / step + 1e-9) * step
+    if s_ < lo - 1e-9 or s_ + dur > hi + 1e-9:
+        s_ = lo
+    return s_
+
+
+def plan_drop(cursor_h, ws, we, busy, default_h, free=False):
+    """Where a dragged target lands on a lane (continuous hours).
+
+    ``ws``/``we``: the target's window; ``busy``: the lane's booked spans.
+    Snap mode (default): the free gap inside the window under the cursor —
+    else the nearest — sized min(default_h, gap), centered on the cursor,
+    5-minute steps. ``free``: full default hours (cut to the window) where
+    the cursor is; overlaps allowed. Returns dict(start, dur, gap, short,
+    overlap) or None when the window has no gap of DROP_MIN_GAP_H."""
+    if ws is None or we is None or we - ws < DROP_MIN_GAP_H:
+        return None
+    if free:
+        dur = min(default_h, we - ws)
+        st = _snap_into(cursor_h - dur / 2.0, dur, ws, we)
+        ov = any(a < st + dur - 1e-6 and st < b - 1e-6 for a, b in busy)
+        return {"start": st, "dur": dur, "gap": None, "short": dur < default_h - 1e-6,
+                "overlap": ov}
+    gaps = [g for g in _free_gaps([(max(a, ws), min(b, we)) for a, b in busy if b > ws and a < we],
+                                  ws, we) if g[1] - g[0] >= DROP_MIN_GAP_H - 1e-9]
+    if not gaps:
+        return None
+    dist = lambda g: 0.0 if g[0] <= cursor_h <= g[1] else min(abs(cursor_h - g[0]), abs(cursor_h - g[1]))
+    a, b = min(gaps, key=dist)
+    dur = min(default_h, b - a)
+    st = _snap_into(cursor_h - dur / 2.0, dur, a, b)
+    dur = min(dur, b - st)
+    return {"start": st, "dur": dur, "gap": (a, b), "short": dur < default_h - 1e-6,
+            "overlap": False}
+
+
+def gap_fill(gap, ws, we, default_h):
+    """(start, dur) to fill ``gap`` with a target whose window is ws–we:
+    from the later of the two starts, as long as both allow (capped at
+    default_h), snapped to 5 minutes; None when under DROP_MIN_GAP_H."""
+    lo, hi = max(gap[0], ws), min(gap[1], we)
+    if hi - lo < DROP_MIN_GAP_H - 1e-9:
+        return None
+    st = math.ceil(lo / DROP_STEP_H - 1e-9) * DROP_STEP_H
+    if st > hi - DROP_MIN_GAP_H + 1e-9:
+        st = lo
+    dur = min(default_h, hi - st)
+    return st, dur
 
 
 def auto_schedule(blocks, order="transit"):
@@ -1645,6 +1815,112 @@ def _alt_rise_tonight(ra_deg, dec_deg, lat_deg, lon_deg, min_alt, dark_range):
     return max_alt, rise_label
 
 
+def _moon_illum_at(jd):
+    """Moon illuminated fraction (0–1) at ``jd`` — same synodic model as
+    _calc_moon_phase, but for any moment (the scored night, not now)."""
+    frac = ((jd - 2451550.259) % 29.53058867) / 29.53058867
+    return (1 - math.cos(2 * math.pi * frac)) / 2
+
+
+def _night_moon(lat_deg, lon_deg, steps):
+    """Per-step Moon (up?, ra, dec) on tonight's dark step grid, plus its
+    illumination at mid-dark. Built once per night and site."""
+    def _build():
+        ups, pos = [], []
+        for jd in steps.jds:
+            m_ra, m_dec = _calc_moon_position(jd)
+            ups.append(_ra_dec_to_altaz(m_ra, m_dec, lat_deg, lon_deg, jd) > 0.0)
+            pos.append((m_ra, m_dec))
+        mid = steps.jds[len(steps.jds) // 2] if steps.jds else 0.0
+        return ups, pos, _moon_illum_at(mid)
+    key = (round(steps.jds[0], 9), round(steps.jds[-1], 9)) if steps.jds else (0, 0)
+    return _night_memo("moon", lat_deg, lon_deg, key, _build)
+
+
+def _tonight_inputs(ra_deg, dec_deg, lat_deg, lon_deg, min_alt, dark_range):
+    """What the tonight score needs from the sky, for one target: hours
+    above ``min_alt`` in astronomical dark, how many of them are moon-free,
+    the Moon's separation (at the middle of that time) and illumination,
+    and the peak altitude and when it happens while dark. None when there's
+    no darkness tonight."""
+    if not dark_range or dark_range[0] is None or dark_range[1] is None:
+        return None
+    jd_dusk, jd_dawn, _ = dark_range
+    step_jd = 5.0 / 1440.0
+
+    def _build():
+        n = int((jd_dawn - jd_dusk) / step_jd + 1e-9) + 1
+        return _StepGrid([jd_dusk + k * step_jd for k in range(n)], lat_deg, lon_deg)
+    steps = _night_memo("dark", lat_deg, lon_deg, (round(jd_dusk, 9), round(jd_dawn, 9)), _build)
+    if not steps.jds:
+        return None
+    moon_up, moon_pos, illum = _night_moon(lat_deg, lon_deg, steps)
+    sin_alts = steps.sin_alts(ra_deg, dec_deg)
+    sin_min = math.sin(math.radians(min_alt))
+    up_idx = [i for i, v in enumerate(sin_alts) if v >= sin_min]
+    k_peak = max(range(len(sin_alts)), key=sin_alts.__getitem__)
+    peak = math.degrees(math.asin(max(-1.0, min(1.0, sin_alts[k_peak]))))
+    h = step_jd * 24.0
+    dark_h = len(up_idx) * h
+    free_h = sum(1 for i in up_idx if not moon_up[i]) * h
+    k_mid = up_idx[len(up_idx) // 2] if up_idx else k_peak
+    m_ra, m_dec = moon_pos[k_mid]
+    r1, d1, r2, d2 = map(math.radians, (m_ra, m_dec, ra_deg, dec_deg))
+    cos_d = math.sin(d1) * math.sin(d2) + math.cos(d1) * math.cos(d2) * math.cos(r1 - r2)
+    sep = math.degrees(math.acos(max(-1.0, min(1.0, cos_d))))
+    win_jd = ((steps.jds[up_idx[0]], steps.jds[up_idx[-1]] + step_jd) if up_idx else None)
+    return {"dark_h": dark_h, "moonfree_h": free_h, "sep": sep, "illum": illum,
+            "peak": peak, "peak_jd": steps.jds[k_peak], "win_jd": win_jd}
+
+
+TONIGHT_WEIGHTS = {"dark": 0.35, "moon": 0.25, "alt": 0.20, "fit": 0.20}
+
+
+def tonight_score(inp, span_pct=None, fits=True, nb_frac=0.0):
+    """0–100 tonight score and its parts (each 0–1).
+
+    dark  — hours above min altitude in astronomical dark; full at 4 h.
+    moon  — moon-free share of that time, plus the moon-up share weighted by
+            how far and how bright the Moon is (a near-new Moon costs
+            nothing; narrowband filters, ``nb_frac`` 0–1, soften it).
+    alt   — peak altitude: 30° scores 0, 70° and up full marks.
+    fit   — span on the active rig: 35–85% ideal, tiny targets low, too big
+            0. ``span_pct`` None (no rig) leaves it out and re-weights.
+    """
+    if not inp or inp["dark_h"] <= 0:
+        parts = {"dark": 0.0, "moon": 0.0, "alt": 0.0, "fit": None if span_pct is None else 0.0}
+        return 0, parts
+    clamp = lambda v: max(0.0, min(1.0, v))
+    dark = clamp(inp["dark_h"] / 4.0)
+    free = clamp(inp["moonfree_h"] / inp["dark_h"])
+    if inp["illum"] <= 0.10:
+        q = 1.0
+    else:
+        q = clamp((inp["sep"] - 10.0) / 60.0) * (1.0 - 0.6 * inp["illum"])
+    q = 1.0 - (1.0 - q) * (1.0 - 0.55 * clamp(nb_frac))
+    moon = free + (1.0 - free) * q
+    alt = clamp((inp["peak"] - 30.0) / 40.0)
+    if span_pct is None:
+        fit = None
+    elif not fits:
+        fit = 0.0
+    elif span_pct < 10:
+        fit = 0.3 * span_pct / 10.0
+    elif span_pct < 35:
+        fit = 0.3 + 0.7 * (span_pct - 10.0) / 25.0
+    elif span_pct <= 85:
+        fit = 1.0
+    else:
+        fit = max(0.6, 1.0 - 0.4 * (span_pct - 85.0) / 15.0)
+    parts = {"dark": dark, "moon": moon, "alt": alt, "fit": fit}
+    w = dict(TONIGHT_WEIGHTS)
+    if fit is None:
+        w.pop("fit")
+    total = sum(w.values())
+    score = sum(parts[k] * w[k] for k in w) / total
+    return int(round(100.0 * score)), parts
+
+
 def _dark_jd_range(lat_deg, lon_deg):
     """Pre-compute the JD bounds of astronomical darkness for tonight.
 
@@ -2376,6 +2652,10 @@ class AstroApp:
             main thread's call stack (e.g. a crash during startup, or in
             code invoked from mainloop but not wrapped in a Tk callback).
 
+          * ``threading.excepthook`` — exceptions in background threads
+            (add-to-plan calculations, sky-image downloads, catalog scans),
+            which otherwise only reach a console the packaged app hasn't got.
+
           * ``tk.Tk.report_callback_exception`` — Tk catches exceptions
             raised by widget callbacks (button ``command=``, ``bind``
             handlers, ``after`` callbacks) internally and prints them to
@@ -2386,9 +2666,14 @@ class AstroApp:
         write failure in the crash handler to mask the original crash.
         """
         log_path = self.data_path.parent / "crash.log"
+        self._crash_log_path = log_path
+        self._crash_toast_shown = False
 
         def _write(exc_type, exc_value, tb, source):
             try:
+                # keep it small: roll over to crash.log.1 past 512 KB
+                if log_path.exists() and log_path.stat().st_size > 512 * 1024:
+                    os.replace(log_path, log_path.with_name("crash.log.1"))
                 with open(log_path, "a", encoding="utf-8") as f:
                     f.write("=" * 72 + "\n")
                     f.write(f"{datetime.now().isoformat(timespec='seconds')}  "
@@ -2399,6 +2684,15 @@ class AstroApp:
                     f.write("\n")
             except Exception:
                 pass
+            # Say so once per session, so a tester knows there's a file to send
+            if not self._crash_toast_shown:
+                self._crash_toast_shown = True
+                try:
+                    self.root.after(0, lambda: self._show_toast(
+                        "Something went wrong — details saved to crash.log "
+                        "(⋯ → Open Data Folder)"))
+                except Exception:
+                    pass
 
         def _sys_hook(exc_type, exc_value, tb):
             _write(exc_type, exc_value, tb, "sys.excepthook")
@@ -2409,8 +2703,18 @@ class AstroApp:
         def _tk_hook(exc_type, exc_value, tb):
             _write(exc_type, exc_value, tb, "tk.callback")
 
+        def _thread_hook(args):
+            # background jobs: add-to-plan maths, sky-image downloads, scans
+            if args.exc_type is SystemExit:
+                return
+            _write(args.exc_type, args.exc_value, args.exc_traceback,
+                   f"thread {getattr(args.thread, 'name', '?')}")
+            sys.__stderr__ and traceback.print_exception(
+                args.exc_type, args.exc_value, args.exc_traceback, file=sys.__stderr__)
+
         sys.excepthook = _sys_hook
         self.root.report_callback_exception = _tk_hook
+        threading.excepthook = _thread_hook
 
     @staticmethod
     def _download_file(url, dest, timeout):
@@ -2944,8 +3248,10 @@ class AstroApp:
         site_box = tk.Frame(header, bg=HDR_BG)
         site_box.pack(side="left")
         self._hdr_site_lbl = tk.Label(site_box, text="", font=("Helvetica", 10, "bold"),
-                                      bg=HDR_BG, fg="#ffffff", anchor="w")
+                                      bg=HDR_BG, fg="#ffffff", anchor="w", cursor="hand2")
         self._hdr_site_lbl.pack(anchor="w")
+        self._hdr_site_lbl.bind("<Button-1>", lambda e: self._show_site_menu(self._hdr_site_lbl))
+        ToolTip(self._hdr_site_lbl, "Switch observing site —\neach site remembers its sky (Bortle)")
         sky_row = tk.Frame(site_box, bg=HDR_BG)
         sky_row.pack(anchor="w")
         tk.Label(sky_row, text="SKY", font=("Helvetica", 8, "bold"),
@@ -3068,6 +3374,77 @@ class AstroApp:
         self._hdr_menu_anchor = anchor
         self._hdr_menu_size = (self.root.winfo_width(), self.root.winfo_height())
 
+    def _show_site_menu(self, anchor):
+        """⌖ site in the header: switch saved sites (each with its Bortle),
+        or open Manage sites. Same popup look and closing rules as ⋯."""
+        if self._close_header_menu():
+            return
+        names = self._location_names()
+        nm = self.night_mode
+        bg, fg, hov, edge, dim, on = (("#1a0000", "#cc0000", "#3a0000", "#4a1010", "#882222", "#2a0000")
+                                      if nm else ("#1a2b3c", "#ffffff", "#3a5a7a", "#2e4a63",
+                                                  "#8ea3b8", "#2c4a66"))
+        pop = tk.Frame(self.root, bg=edge)
+        inner = tk.Frame(pop, bg=bg)
+        inner.pack(padx=1, pady=1)
+        active = self.data.get("active_location", "")
+
+        def item(text, sub, cmd, cur=False, color=None):
+            row = tk.Frame(inner, bg=on if cur else bg, cursor="hand2")
+            row.pack(fill="x")
+            a = tk.Label(row, text=text, bg=row["bg"], fg=color or fg, anchor="w",
+                         font=("Helvetica", 10, "bold" if sub else "normal"), padx=12, pady=6)
+            a.pack(side="left")
+            b = None
+            if sub:
+                b = tk.Label(row, text=sub, bg=row["bg"], fg=dim, font=("Helvetica", 9), padx=12)
+                b.pack(side="right")
+            base = row["bg"]
+            for w in [row, a] + ([b] if b else []):
+                w.bind("<Enter>", lambda e, ws=(row, a, b): [x.config(bg=hov) for x in ws if x])
+                w.bind("<Leave>", lambda e, ws=(row, a, b), c=base: [x.config(bg=c) for x in ws if x])
+                w.bind("<Button-1>", lambda e, c=cmd: (self._close_header_menu(), c()))
+
+        for n in names:
+            p = self._find_location(n) or {}
+            bk = (p.get("bortle") or self.data.get("settings", {}).get("default_bortle", "4")).split()[0]
+            try:
+                where = f"{float(p.get('lat')):.2f}, {float(p.get('lon')):.2f}"
+            except (TypeError, ValueError):
+                where = ""
+            item(("✓ " if n == active else "   ") + n, f"Bortle {bk}" + (f" · {where}" if where else ""),
+                 lambda n=n: self._switch_site(n), cur=(n == active))
+        if not names:
+            item("No saved sites yet — save one in Settings", "", lambda: self._sidebar_select(3),
+                 color=dim)
+        tk.Frame(inner, bg=edge, height=1).pack(fill="x")
+        item("⚙ Manage sites…", "", self._open_manage_locations_dialog,
+             color="#cc0000" if nm else "#7eb8d4")
+        pop.update_idletasks()
+        x = anchor.winfo_rootx() - self.root.winfo_rootx()
+        y = anchor.winfo_rooty() - self.root.winfo_rooty() + anchor.winfo_height() + 4
+        pop.place(x=max(0, x - 4), y=y)
+        pop.lift()
+        self._hdr_menu = pop
+        self._hdr_menu_anchor = anchor
+        self._hdr_menu_size = (self.root.winfo_width(), self.root.winfo_height())
+
+    def _switch_site(self, name):
+        """Header site switcher picked a site: make it active (its Bortle
+        comes with it) and refresh what depends on where you are."""
+        lat, lon = self._apply_location(name)
+        if lat is None:
+            return
+        if hasattr(self, "_settings_loc_status"):
+            try:
+                self._settings_loc_status.config(text=f"✅ Active location: {name}",
+                                                 foreground="#4caf50")
+            except tk.TclError:
+                pass
+        self._refresh_visible_grid()
+        self._refresh_plan_tree()
+        self._show_toast(f"Site: {name} · Bortle {self.bortle_choice.get().split()[0]}")
+
     def _close_header_menu(self, event=None):
         """Close the ⋯ popup if it's open; True if it was."""
         pop = getattr(self, "_hdr_menu", None)
@@ -3146,6 +3523,9 @@ class AstroApp:
         self.refresh_twilight_header()
         self.refresh_moon_header()
         self._refresh_visible_grid()
+        # The Night Strip (sky band, CLOUD row) and the Inspector's Moon line
+        # are about one night too — redraw them for the new one.
+        self._refresh_plan_tree()
 
     def refresh_twilight_header(self):
         """Recompute and display astronomical twilight times for tonight."""
@@ -3154,8 +3534,10 @@ class AstroApp:
         self.twi_date_label.config(text=today_str)
         if getattr(self, "_hdr_site_lbl", None) is not None:
             site = (self.data.get("active_location") or "").strip()
-            self._hdr_site_lbl.config(text=f"⌖ {site}" if site else
-                                      ("⌖ Saved location" if lat is not None else "⌖ No location"))
+            arrow = " ▾" if self._location_names() else ""
+            self._hdr_site_lbl.config(text=(f"⌖ {site}" if site else
+                                            ("⌖ Saved location" if lat is not None
+                                             else "⌖ No location")) + arrow)
 
         if lat is None or lon is None:
             self.twi_label.config(text="📍 No location saved",
@@ -3423,6 +3805,9 @@ class AstroApp:
         self.root.after(30, self._theme_dock_buttons)
         self.root.after(40, self._insp_draw_sky)
         self.root.after(45, self._insp_recalc)        # button/chip states over the recolor
+        self.root.after(50, self._update_grid_sort_seg)
+        if hasattr(self, "_grid_inner"):
+            self.root.after(55, self._refresh_visible_grid)   # score rings + sparklines follow the theme
         # Redraw altitude chart with updated text colors
         if self.current_target_info is not None:
             lat, lon = self._get_saved_location()
@@ -4167,7 +4552,7 @@ class AstroApp:
     }
     _TYPE_CHIP_DEFAULT = ("OTH", "#667788")
 
-    def _build_target_card(self, parent, t, max_alt, rise_label):
+    def _build_target_card(self, parent, t, max_alt, rise_label, score=None):
         """Build one browsing-grid row for target ``t`` — a dense,
         single-line "list row" (approved "Option C" design, replacing the
         earlier two-column card).
@@ -4251,7 +4636,13 @@ class AstroApp:
         tk.Label(body, text=pill_text, bg=pill_bg, fg=pill_fg,
                  font=("Helvetica", 9), padx=7, pady=2).pack(side="right", padx=(6, 6))
 
-        # ── Left cluster: name + common name + type chip ────────────────
+        # ── Left cluster: tonight-score ring, name, common name, type chip
+        if score is not None:
+            ring = self._draw_score_ring(body, P, score[0])
+            ring.pack(side="left", padx=(0, 8))
+            ScoreTip(ring, lambda tt=t, sc=score: (
+                f"{tt['id']} · {sc[0]} on {self._insp_chip_rig_label() or 'no rig'}",
+                self._score_tip_lines(tt, sc)), is_night=lambda: self.night_mode)
         name_wrap = tk.Frame(body, bg=P)
         name_wrap.pack(side="left")
         tk.Label(name_wrap, text=t["id"], bg=P, fg=TX,
@@ -4291,6 +4682,8 @@ class AstroApp:
                     y = 16 - ((a - lo) / rng) * 13
                     pts.extend([x, y])
                 line_col = GR if rise_label == "up" else (BL if rise_label else FA)
+                if self.night_mode:
+                    line_col = "#aa2222" if rise_label else "#551111"
                 if len(pts) >= 4:
                     spark.create_line(*pts, fill=line_col, width=1.6, smooth=True)
 
@@ -4316,6 +4709,8 @@ class AstroApp:
             stat_text = stat_text[:23] + "…"
         tk.Label(mid, text=stat_text, bg=P, fg=MU, font=("Helvetica", 9)).pack(side="left")
 
+        # Drag the row onto a Night Strip lane to schedule it there (2d)
+        self._bind_row_drag(row, t, skip=(add_btn, frame_btn))
         return row
 
     def _frame_from_card(self, target_id):
@@ -4627,25 +5022,28 @@ class AstroApp:
                             f"for a specific target")
                 else:
                     hint = (f"{fallback_note}{total} catalog objects "
-                            f"(not altitude-limited) · sorted by tonight's peak altitude")
+                            f"(not altitude-limited) · sorted by {self._grid_sort_desc()}")
             else:
                 if capped:
                     hint = (f"{fallback_note}Showing {pin_note}best-placed {shown} of {total} "
                             f"visible tonight — narrow with Type/Magnitude to see the rest")
                 else:
-                    hint = f"{fallback_note}{total} visible tonight · sorted by altitude"
+                    hint = (f"{fallback_note}{total} visible tonight · sorted by "
+                            f"{self._grid_sort_desc()} · drag a row onto a rig lane to schedule it")
             self._grid_hint_var.set(hint)
 
         if not force and cached is not None and cached[0] == cache_key:
+            self._grid_inputs = cached[3]
             _show(cached[1], cached[2])
             return
 
         def _compute():
             try:
+                inputs = {}
                 results, fallback_note = self._scan_visible_targets(
                     lat, lon, min_alt=min_alt, obj_type=obj_type,
                     mag_limit=mag_limit, use_surf_br=use_surf_br, seasonal_only=seasonal_only,
-                    require_min_alt=require_min_alt)
+                    require_min_alt=require_min_alt, inputs_out=inputs)
             except Exception:       # noqa: BLE001 — never leave the grid stuck
                 sys.stderr.write(traceback.format_exc())
 
@@ -4656,7 +5054,8 @@ class AstroApp:
                 return
 
             def _done():
-                self._grid_scan_cache = (cache_key, results, fallback_note)
+                self._grid_inputs = inputs
+                self._grid_scan_cache = (cache_key, results, fallback_note, inputs)
                 _show(results, fallback_note)
             self.root.after(0, _done)
 
@@ -4691,6 +5090,122 @@ class AstroApp:
         if any(e["target_id"] == target_id for e in self._plan_entries):
             return
         del self._grid_touched[target_id]
+
+    _GRID_SORTS = (("best", "★ Best tonight"), ("alt", "Altitude"), ("transit", "Transit"))
+
+    def _grid_sort_mode(self):
+        """The search list's sort: "best" (tonight score), "alt" or "transit"."""
+        m = self.data.get("settings", {}).get("grid_sort", "best")
+        return m if m in dict(self._GRID_SORTS) else "best"
+
+    def _grid_sort_desc(self):
+        return {"best": "tonight score", "alt": "peak altitude",
+                "transit": "peak time"}[self._grid_sort_mode()]
+
+    def _set_grid_sort(self, mode):
+        """Sort control clicked: remember it and re-render (no rescan)."""
+        self.data.setdefault("settings", {})["grid_sort"] = mode
+        self._persist_data()
+        self._update_grid_sort_seg()
+        self._refresh_visible_grid()
+
+    def _update_grid_sort_seg(self):
+        """Highlight the active sort on the hint line's segment."""
+        segs = getattr(self, "_grid_sort_segs", None)
+        if not segs:
+            return
+        nm = getattr(self, "night_mode", False)
+        cur = self._grid_sort_mode()
+        for key, lbl in segs.items():
+            if key == cur:
+                lbl.config(bg="#aa1a1a" if nm else "#38bdf8", fg="#0b0000" if nm else "#04202e")
+            else:
+                lbl.config(bg="#1a0404" if nm else "#1a2b3c", fg="#882222" if nm else "#8ea3b8")
+
+    def _grid_nb_frac(self):
+        """Share of the active filter set that's narrowband (0 for a color
+        camera) — softens the Moon factor of the tonight score."""
+        cam = self.camera_choice.get()
+        if self._camera_is_color(cam):
+            return 0.0
+        fs = self.data.get("filter_sets", {}).get(self.filter_mode.get()) or {}
+        mem = fs.get("members") or []
+        if not mem:
+            return 0.0
+        return sum(1 for m in mem if m.get("type") == "narrowband") / len(mem)
+
+    def _grid_scores(self, tuples):
+        """{target id: (score, parts, inputs, framing)} for the search list,
+        on the active rig (framing left out when no rig is chosen)."""
+        inputs = getattr(self, "_grid_inputs", None)
+        if inputs is None:
+            inputs = self._grid_inputs = {}
+        lat, lon = self._get_saved_location()
+        dark_range = None
+        fov = None
+        if hasattr(self, "scope_choice"):
+            fov = self._rig_fov(self.scope_choice.get(), self.camera_choice.get(),
+                                self.reduction_factor.get())
+        nb = self._grid_nb_frac() if hasattr(self, "camera_choice") else 0.0
+        out = {}
+        for t, _max_alt, _rise in tuples:
+            tid = t["id"]
+            if tid not in inputs and lat is not None and lon is not None:
+                if dark_range is None:
+                    dark_range = _dark_jd_range(lat, lon)
+                inputs[tid] = _tonight_inputs(t["ra_deg"], t["dec_deg"], lat, lon,
+                                              self._min_alt(), dark_range)
+            inp = inputs.get(tid)
+            fr = self._target_framing(t, fov[0], fov[1]) if fov and fov[0] > 0 else None
+            score, parts = tonight_score(inp, fr["span_pct"] if fr else None,
+                                         fr["fits"] if fr else True, nb)
+            out[tid] = (score, parts, inp, fr)
+        return out
+
+    def _score_colors(self, score):
+        """(ring, track) colors for a score in the current theme."""
+        if getattr(self, "night_mode", False):
+            ring = "#ff4040" if score >= 80 else "#b04010" if score >= 55 else "#661111"
+            return ring, "#2a0808"
+        ring = "#4ade80" if score >= 80 else "#fbbf24" if score >= 55 else "#64748b"
+        return ring, "#1c2b3d"
+
+    def _draw_score_ring(self, parent, bg, score):
+        """A 30 px ring: the arc's sweep is the score, the number inside."""
+        cv = tk.Canvas(parent, width=30, height=30, bg=bg, highlightthickness=0)
+        ring, track = self._score_colors(score)
+        cv.create_oval(3, 3, 27, 27, outline=track, width=4)
+        if score > 0:
+            cv.create_arc(3, 3, 27, 27, start=90, extent=-min(359.9, score * 3.6),
+                          style="arc", outline=ring, width=4)
+        cv.create_text(15, 15, text=str(score), font=("Helvetica", 9, "bold"),
+                       fill="#cc0000" if getattr(self, "night_mode", False) else "#e6edf5")
+        return cv
+
+    def _score_tip_lines(self, t, sc):
+        """Breakdown rows for the score popover: (label, part 0–1 or None, text)."""
+        score, parts, inp, fr = sc
+        if not inp or inp["dark_h"] <= 0:
+            return [("Dark", 0.0, "not above your min altitude in the dark")]
+        free = inp["moonfree_h"]
+        up = inp["dark_h"] - free
+        if up < 0.05:
+            moon_txt = "moon-free all night"
+        elif inp["illum"] <= 0.10:
+            moon_txt = f"Moon up {up:.1f} h but only {inp['illum'] * 100:.0f}% lit"
+        else:
+            moon_txt = f"up {up:.1f} h, {inp['sep']:.0f}° away, {inp['illum'] * 100:.0f}% lit"
+        lines = [("Dark", parts["dark"], f"{inp['dark_h']:.1f} h above {self._min_alt():.0f}°"),
+                 ("Moon", parts["moon"], f"{free:.1f} h moon-free · {moon_txt}"),
+                 ("Altitude", parts["alt"], f"peak {inp['peak']:.0f}° at "
+                                            f"{_jd_to_local_hhmm(inp['peak_jd'])}")]
+        if parts["fit"] is None:
+            lines.append(("Framing", None, "no rig chosen — not scored"))
+        elif fr and not fr["fits"]:
+            lines.append(("Framing", 0.0, f"too big for this rig ({fr['span_pct']:.0f}%)"))
+        else:
+            lines.append(("Framing", parts["fit"], f"spans {fr['span_pct']:.0f}% of the frame"))
+        return lines
 
     def _populate_visible_grid(self, results):
         """Rebuild the grid's card widgets from a _scan_visible_targets
@@ -4748,6 +5263,15 @@ class AstroApp:
                 # target rather than showing it with meaningless altitude data.
 
         others = [tup for tup in results if tup[0]["id"] not in seen]
+        scores = self._grid_scores(pinned + others)
+        self._grid_last_scores = scores
+        mode = self._grid_sort_mode()
+        if mode == "best":
+            others.sort(key=lambda tup: (-scores[tup[0]["id"]][0], -tup[1]))
+        elif mode == "transit":
+            inp = getattr(self, "_grid_inputs", {}) or {}
+            others.sort(key=lambda tup: ((inp.get(tup[0]["id"]) or {}).get("peak_jd", 9e9), -tup[1]))
+        # "alt": the scan's own peak-altitude order
         budget = max(0, GRID_CARD_CAP - len(pinned))
         ordered = pinned + others[:budget]
 
@@ -4759,7 +5283,8 @@ class AstroApp:
             row_offset = 1
 
         for idx, (t, max_alt, rise_label) in enumerate(ordered):
-            card = self._build_target_card(self._grid_inner, t, max_alt, rise_label)
+            card = self._build_target_card(self._grid_inner, t, max_alt, rise_label,
+                                           score=scores.get(t["id"]))
             r, c = divmod(idx, cols)
             card.grid(row=r + row_offset, column=c, sticky="nsew", padx=6, pady=4)
             self._bind_wheel(card, self._grid_canvas, recursive=True)
@@ -4772,6 +5297,7 @@ class AstroApp:
         # same way _refresh_plan_tree does for its cards.
         if getattr(self, "night_mode", False):
             self._apply_night_mode()
+        self._update_grid_sort_seg()          # the walker repaints the segment
 
         return len(ordered), len(pinned), len(pinned) + len(others)
 
@@ -4919,8 +5445,28 @@ class AstroApp:
         self._update_unified_filters_btn_label()
 
         self._grid_hint_var = tk.StringVar(value="")
-        ttk.Label(parent, textvariable=self._grid_hint_var,
-                  font=("Helvetica", 9), foreground="#778899").pack(fill="x", pady=(0, 6))
+        _hint_bg = DAY_TAB_BG              # the tab's own background, like the hint text
+        hint_row = tk.Frame(parent, bg=_hint_bg)
+        hint_row.pack(fill="x", pady=(0, 6))
+        tk.Label(hint_row, text="Sort", bg=_hint_bg, fg="#778899",
+                 font=("Helvetica", 9)).pack(side="left", padx=(0, 6))
+        sort_wrap = tk.Frame(hint_row, bg="#1a2b3c", highlightthickness=1,
+                             highlightbackground="#2e4a63")
+        sort_wrap.pack(side="left")
+        self._grid_sort_segs = {}
+        for key, text in self._GRID_SORTS:
+            lbl = tk.Label(sort_wrap, text=text, font=("Helvetica", 9, "bold"),
+                           padx=9, pady=2, cursor="hand2")
+            lbl.pack(side="left")
+            lbl.bind("<Button-1>", lambda e, k=key: self._set_grid_sort(k))
+            self._grid_sort_segs[key] = lbl
+        ToolTip(self._grid_sort_segs["best"],
+                "Tonight score for the active rig: dark time 35%,\n"
+                "Moon 25%, altitude 20%, framing 20%.\nHover a row's ring for the breakdown.")
+        ToolTip(self._grid_sort_segs["transit"], "Earliest peak first")
+        self._update_grid_sort_seg()
+        ttk.Label(hint_row, textvariable=self._grid_hint_var,
+                  font=("Helvetica", 9), foreground="#778899").pack(side="left", padx=(10, 0))
 
         grid_frame = ttk.Frame(parent)
         grid_frame.pack(fill="both", expand=True)
@@ -5760,6 +6306,14 @@ class AstroApp:
                    command=self._open_save_location_dialog).grid(row=0, column=2, padx=(8, 2), pady=2)
         ttk.Button(prof_row, text="⚙ Manage",
                    command=self._open_manage_locations_dialog).grid(row=0, column=3, padx=2, pady=2)
+        if hasattr(self, "bortle_choice"):
+            ttk.Label(prof_row, text="Sky (Bortle):").grid(row=0, column=4, padx=(16, 4), pady=2,
+                                                           sticky="e")
+            site_bortle = ttk.Combobox(prof_row, textvariable=self.bortle_choice, state="readonly",
+                                       width=20, values=list(BORTLE_FACTORS.keys()))
+            site_bortle.grid(row=0, column=5, padx=4, pady=2, sticky="w")
+            ToolTip(site_bortle, "This site's sky darkness — saved with the site,\n"
+                                 "and the same control as the header's SKY.")
         ToolTip(self._settings_loc_combo,
                 "Switch between saved observing sites.\n"
                 "Save the current coordinates as a profile with ☆,\n"
@@ -6769,6 +7323,16 @@ class AstroApp:
         self._insp_readout_lbl.pack(fill="x", pady=(3, 0))
         tk.Label(body, text=self._insp_facts(first, rows), bg=BG, fg=MUTED,
                  font=("Helvetica", 8), anchor="w").pack(fill="x")
+        moon = self._insp_moon_line(first)
+        if moon:
+            mrow = tk.Frame(body, bg=BG)
+            mrow.pack(fill="x")
+            free_txt, rest = moon
+            if free_txt:
+                tk.Label(mrow, text=free_txt, bg=BG, fg="#86efac",
+                         font=("Helvetica", 8)).pack(side="left")
+            if rest:
+                tk.Label(mrow, text=rest, bg=BG, fg=MUTED, font=("Helvetica", 8)).pack(side="left")
 
         # Acquisition table
         cap = tk.Frame(body, bg=BG)
@@ -7072,6 +7636,27 @@ class AstroApp:
             parts.append(f"{fov[0]:.1f}°×{fov[1]:.1f}°")
         return " · ".join(parts)
 
+    def _insp_moon_line(self, first):
+        """(green moon-free part, the rest) for the Inspector's Moon line,
+        or None when the target isn't up in the dark tonight."""
+        lat, lon = self._get_saved_location()
+        if lat is None or lon is None:
+            return None
+        try:
+            inp = _tonight_inputs(first.get("ra_deg", 0.0), first.get("dec_deg", 0.0), lat, lon,
+                                  self._min_alt(), _dark_jd_range(lat, lon))
+        except Exception:      # noqa: BLE001 — a missing fact, not an error
+            return None
+        if not inp or inp["dark_h"] <= 0:
+            return None
+        free, dark = inp["moonfree_h"], inp["dark_h"]
+        where = f"Moon {inp['sep']:.0f}° away, {inp['illum'] * 100:.0f}% lit"
+        if dark - free < 0.05:
+            return "🌑 moon-free all night", ""
+        if free < 0.05:
+            return "", f"Moon up all night · {inp['sep']:.0f}° away, {inp['illum'] * 100:.0f}% lit"
+        return f"🌑 moon-free {free:.1f} h", f" of {dark:.1f} h · {where}"
+
     def _insp_facts(self, first, rows):
         """Booked · window · peak line for the selected block."""
         alloc = sum(self._plan_entries[j].get("allocated_hrs") or 0.0 for j in rows)
@@ -7291,21 +7876,30 @@ class AstroApp:
 
     def _inspector_remove(self):
         """🗑 Remove in the Inspector: drop the selected block (every filter
-        row of that target on that rig). Undo-able like a timeline change."""
+        row of that target on that rig) — same as the block's ✕."""
         key, rows = self._selected_plan_group()
+        if rows:
+            self._remove_plan_block(rows)
+
+    def _remove_plan_block(self, rows):
+        """Remove one block (these plan rows: one target on one rig), Undo-able.
+        The target stays pinned under RECENTLY TOUCHED in the search list —
+        showing ＋ again — so it can go straight back onto a lane."""
         if not rows:
             return
+        tid = self._plan_entries[rows[0]]["target_id"]
         before = [dict(e) for e in self._plan_entries]
         first = rows[0]
-        for j in reversed(rows):
+        for j in sorted(rows, reverse=True):
             del self._plan_entries[j]
         self._plan_card_selected = (min(first, len(self._plan_entries) - 1)
                                     if self._plan_entries else None)
         self._gantt_preview = None
         self._gantt_push_undo(before)
+        self._mark_grid_touched(tid)
         self._refresh_plan_tree()
-        self._gantt_sync_grid(before)
-        self._gantt_show_note(f"Removed {key[0]} from tonight · Undo puts it back")
+        self._refresh_visible_grid()
+        self._gantt_show_note(f"Removed {tid} from tonight · Undo puts it back")
 
     def _update_plan_totals(self):
         """Recalculate the Plan dock's totals."""
@@ -8151,10 +8745,15 @@ class AstroApp:
             return None, None
         lat, lon = p.get("lat"), p.get("lon")
         self.data["location"] = {"lat": lat, "lon": lon}
-        self.data["active_location"] = name
+        self.data["active_location"] = p.get("name", name)
+        # The site's own sky: older profiles start with the default Bortle
+        if not p.get("bortle") or p["bortle"] not in BORTLE_FACTORS:
+            p["bortle"] = self.data.get("settings", {}).get("default_bortle", "4 (Rural/Suburban)")
         self._persist_data()
         self.refresh_twilight_header()
         self.refresh_moon_header()
+        if hasattr(self, "bortle_choice") and self.bortle_choice.get() != p["bortle"]:
+            self.bortle_choice.set(p["bortle"])        # exposures follow (_on_bortle_changed)
         if hasattr(self, "_settings_lat_var") and lat is not None:
             self._settings_lat_var.set(f"{float(lat):.4f}")
             self._settings_lon_var.set(f"{float(lon):.4f}")
@@ -8182,6 +8781,8 @@ class AstroApp:
         if lat is not None:
             self._settings_loc_status.config(
                 text=f"✅ Active location: {name}", foreground="#4caf50")
+            self._refresh_visible_grid()
+            self._refresh_plan_tree()          # strip + Inspector are about this site
 
     def _alt_canvas_motion(self, event):
         """Crosshair + tooltip showing time & altitude at the hovered chart position."""
@@ -8291,7 +8892,7 @@ class AstroApp:
 
     def _scan_visible_targets(self, lat, lon, min_alt=20.0, obj_type="All Types",
                                mag_limit=None, use_surf_br=False, seasonal_only=True,
-                               require_min_alt=True, progress_cb=None):
+                               require_min_alt=True, progress_cb=None, inputs_out=None):
         """Scan the catalog, optionally gated on visibility above ``min_alt``.
 
         Used by the Tonight's Plan browsing grid (and for any target pinned
@@ -8325,7 +8926,9 @@ class AstroApp:
         Returns ``(results, fallback_note)`` where ``results`` is a list of
         ``(target_dict, max_alt, rise_label)`` tuples sorted by altitude
         descending, and ``fallback_note`` is a user-facing string (possibly
-        empty) describing the seasonal-fallback case above.
+        empty) describing the seasonal-fallback case above. ``inputs_out``,
+        a dict, is filled with each kept target's tonight-score inputs
+        (see _tonight_inputs), keyed by id.
         """
         month = _planning_local_noon().month
         if month in [12, 1, 2]:
@@ -8402,6 +9005,9 @@ class AstroApp:
                 t["ra_deg"], t["dec_deg"], lat, lon, min_alt, dark_range)
             if not require_min_alt or max_alt >= min_alt:
                 results.append((t, max_alt, rise_label))
+                if inputs_out is not None:
+                    inputs_out[t["id"]] = _tonight_inputs(
+                        t["ra_deg"], t["dec_deg"], lat, lon, min_alt, dark_range)
 
         # Sort by altitude descending
         results.sort(key=lambda x: x[1], reverse=True)
@@ -10532,6 +11138,11 @@ class AstroApp:
         targets when I change the sky/bortle setting"), so every row gets
         rescaled here too.
         """
+        p = self._find_location(self.data.get("active_location", "") or "")
+        b = self.bortle_choice.get()
+        if p is not None and b in BORTLE_FACTORS and p.get("bortle") != b:
+            p["bortle"] = b                        # the site remembers its sky
+            self._persist_data()
         self.analyze_framing(suppress_incomplete_warning=True)
         if hasattr(self, "_explore_report_txt"):
             self._explore_refresh_report()
@@ -15246,7 +15857,8 @@ class AstroApp:
                                     filter_mode, reduction, rotation_angle=0.0,
                                     framed_ra_deg=None, framed_dec_deg=None,
                                     report_text="", allow_update_framing=False,
-                                    confirm_short_window=True):
+                                    confirm_short_window=True, alloc_override=None,
+                                    start_override=None, on_done=None):
         """Compute a target's exposure/window in the background and commit
         it straight to Tonight's Plan — no intermediate queue, no tab jump.
 
@@ -15372,6 +15984,9 @@ class AstroApp:
                     # slot and framing (a plain ＋ brings no framing of its own)
                     alloc_hrs = sum(pe.get("allocated_hrs") or 0.0 for pe in old) or alloc_hrs
                     keep["start_time"] = old[0].get("start_time") or ""
+                    if alloc_override is not None:      # dropped on a lane: its own slot
+                        alloc_hrs = round(alloc_override, 2)
+                        keep["start_time"] = start_override or keep["start_time"]
                     if not allow_update_framing:
                         keep.update(rotation_angle=old[0].get("rotation_angle", 0.0),
                                     framed_ra_deg=old[0].get("framed_ra_deg"),
@@ -15397,7 +16012,35 @@ class AstroApp:
                     "framed_ra_deg":  framed_ra_deg,
                     "framed_dec_deg": framed_dec_deg,
                 }
-                if not old:
+                if not old and alloc_override is not None:
+                    # Dropped on a lane / picked from a gap: its own hours and
+                    # start, in start order, one Undo step.
+                    before = [dict(e) for e in self._plan_entries]
+                    entry["alloc_hrs"] = round(alloc_override, 2)
+                    if start_override:
+                        entry["start_time"] = start_override
+                    n0 = len(self._plan_entries)
+                    self._plan_card_selected = n0
+                    self._split_entry_into_plan(entry)
+                    new_rows = self._plan_entries[n0:]
+                    # Per-filter hours round DOWN, so a block sized to a gap
+                    # never spills into the next one (2.75 h over 4 filters
+                    # is 0.68 h each, not 0.69 h = 2.76 h).
+                    per = math.floor(alloc_override / max(len(new_rows), 1) * 100 + 1e-6) / 100
+                    for r in new_rows:
+                        r["allocated_hrs"] = per
+                        if start_override:
+                            r["start_time"] = start_override
+                    self._insp_rig_changed = False
+                    self._gantt_preview = None
+                    self._sort_plan_by_start()
+                    self._gantt_push_undo(before)
+                    self._refresh_plan_tree()
+                    self._show_toast(f"{t['id']} added to {scope_name} at "
+                                     f"{start_override or entry['start_time']} · Undo removes it")
+                    if on_done:
+                        on_done()
+                elif not old:
                     self._plan_card_selected = len(self._plan_entries)   # its first row
                     self._split_entry_into_plan(entry)
                     self._refresh_plan_tree()
@@ -15417,7 +16060,14 @@ class AstroApp:
                     if entry.get("start_time"):
                         for r in new_rows:          # same slot on the timeline
                             r["start_time"] = entry["start_time"]
+                    if alloc_override is not None:   # never spill past the drop's gap
+                        per = math.floor(alloc_override / max(len(new_rows), 1) * 100 + 1e-6) / 100
+                        for r in new_rows:
+                            r["allocated_hrs"] = per
                     self._plan_entries[at:at] = new_rows
+                    if alloc_override is not None:
+                        self._sort_plan_by_start()
+                        at = next(i for i, e in enumerate(self._plan_entries) if e is new_rows[0])
                     self._plan_card_selected = at
                     self._gantt_preview = None
                     self._gantt_push_undo(before)
@@ -15472,8 +16122,9 @@ class AstroApp:
     _G_TOOL_H = 36     # toolbar row
     _G_AXIS_H = 18     # hour labels
     _G_SKY_H  = 22     # dark / moon band
+    _G_CLOUD_H = 20    # cloud forecast row (+ gap)
     _G_ROW_H  = 36     # one block sub-row
-    _G_LW     = 168    # lane label column
+    _G_LW     = 200    # lane label column (rig name · gear line · status · Save)
     _G_RM     = 12     # right margin
 
     def _gantt_palette(self):
@@ -15553,7 +16204,7 @@ class AstroApp:
                                  ax["ax0"])
                 except Exception:      # noqa: BLE001 — no tick rather than no timeline
                     tr = None
-                lane = (e.get("scope", ""), e.get("camera", ""))
+                lane = self._lane_key(e)        # scope + camera + reducer
                 lanes.setdefault(lane, []).append(gi)
                 groups.append({"key": gi, "target_id": e["target_id"], "lane": lane,
                                "scope": lane[0], "camera": lane[1],
@@ -15779,6 +16430,26 @@ class AstroApp:
         elif verb == "undo":
             self._gantt_undo_last()
             return
+        elif verb == "gappicks":
+            st = self.data.setdefault("settings", {})
+            st["gap_picks"] = not self._gap_picks_on()
+            try:
+                self._persist_data()
+            except Exception:      # noqa: BLE001 — a preference, not worth an error box
+                pass
+        elif verb == "pick":
+            self._gap_pick_add(int(arg))
+            return
+        elif verb == "saverig":
+            sc_, cam_, red_ = arg.split("|", 2)
+            self._save_lane_rigs((sc_, cam_, float(red_)))
+            return
+        elif verb == "rmblock":
+            gi = int(arg)
+            groups = getattr(self, "_gantt_groups", [])
+            if 0 <= gi < len(groups):
+                self._remove_plan_block(list(groups[gi]["member_idxs"]))
+            return
         elif verb in ("shorten", "remove", "reopen") and self._gantt_preview is not None:
             gi = int(arg)
             ch = self._gantt_preview["choices"]
@@ -15887,6 +16558,8 @@ class AstroApp:
         P = self._gantt_palette()
         cv.delete("all")
         cv.configure(bg=P["bg"])
+        self._gantt_picks = []
+        self._gap_tip_hide()
         self._gantt_row_info = []
         self._gantt_drag_bounds = {}
 
@@ -15906,7 +16579,8 @@ class AstroApp:
                 return
             cv.create_text(cw // 2, 55, text=msg, fill=P["dim"], font=("Helvetica", 11))
 
-        if not self._plan_entries:
+        newlane = getattr(self, "_gantt_newlane", None)     # a row drag wants a fresh lane
+        if not self._plan_entries and newlane is None:
             self._gantt_preview = None
             return empty("Add targets to Tonight's Plan to see the schedule timeline")
         ax = self._gantt_axis()
@@ -15918,6 +16592,8 @@ class AstroApp:
             pv = self._gantt_preview = None        # plan changed under the preview
         groups, lanes = self._gantt_collect(ax)
         self._gantt_groups = groups
+        self._gantt_ax = ax
+        self._gantt_lane_rects = []          # (lane, y0, y1, real busy spans) for drops / picks
         ax0, ax1 = ax["ax0"], ax["ax1"]
         rng = max(ax1 - ax0, 0.1)
         h_to_x = lambda h: LW + (h - ax0) / rng * pw
@@ -15955,10 +16631,14 @@ class AstroApp:
                 tray.append((g["key"], "wont"))
 
         TOOL, AXH, SKY, ROW = self._G_TOOL_H, self._G_AXIS_H, self._G_SKY_H, self._G_ROW_H
-        lanes_top = TOOL + AXH + SKY + 8
-        lane_hs = [max(n * ROW + 10, 58) for *_, n in lane_layout]
+        lanes_top = TOOL + AXH + SKY + self._G_CLOUD_H + 8
+        lane_info = {lane: self._lane_rigs(lane) for lane, *_ in lane_layout}
+        lane_hs = [max(n * ROW + 10, 76 if any(r["saved"] is None for r in lane_info[lane]) else 58)
+                   for lane, *_, n in lane_layout]
         tray_h = (len(tray) * 28 + 14) if tray else 0
-        total_h = lanes_top + sum(lane_hs) + 6 * len(lane_hs) + tray_h + 8
+        total_h = (lanes_top + sum(lane_hs) + 6 * len(lane_hs) + tray_h + 8
+                   + (64 if newlane is not None else 0)
+                   + (24 if getattr(self, "_row_drag", None) else 0))   # room for the drop note
         if set_height(max(150, int(total_h))):
             return
 
@@ -15986,8 +16666,10 @@ class AstroApp:
         if pv is None:
             x = self._g_chip(x, y, "Auto-schedule all rigs", "auto", P, "primary",
                              font=("Helvetica", 9, "bold")) + 8
-            self._g_chip(x, y, "Undo", "undo" if self._gantt_undo else "", P,
-                         "normal" if self._gantt_undo else "dim")
+            x = self._g_chip(x, y, "Undo", "undo" if self._gantt_undo else "", P,
+                             "normal" if self._gantt_undo else "dim") + 8
+            self._g_chip(x, y, "＋ Gap picks", "gappicks", P,
+                         "on" if self._gap_picks_on() else "off")
         else:
             x = self._g_chip(x, y, "Apply", "apply", P, "primary",
                              font=("Helvetica", 9, "bold")) + 8
@@ -16024,33 +16706,40 @@ class AstroApp:
         for a, b in moon_spans:
             cv.create_rectangle(clampx(h_to_x(a)), y0, clampx(h_to_x(b)), y0 + 5,
                                 fill=P["moon"], outline="")
-        cv.create_text(xd0 + 4, y0 + 13, anchor="w", fill=P["accent"], font=("Helvetica", 8),
-                       text=f"dark {_fmt_hm(ax['ds'])}")
+        # Labels go left to right; each starts after the previous one ends and
+        # is dropped if what's left of its stretch can't hold it (no overprint).
+        sky_labels = [(xd0, xd1, P["accent"], f"dark {_fmt_hm(ax['ds'])}")]
         if free:
             a, b = max(free, key=lambda g: g[1] - g[0])
-            if h_to_x(b) - h_to_x(a) > 120:
-                cv.create_text(h_to_x(a) + 4, y0 + 13, anchor="w", fill=P["ok"],
-                               font=("Helvetica", 8), text=f"moon-free {_fmt_hm(a)}–{_fmt_hm(b)}")
+            sky_labels.append((h_to_x(a), h_to_x(b), P["ok"],
+                               f"moon-free {_fmt_hm(a)}–{_fmt_hm(b)}"))
         if moon_spans:
             a, b = max(moon_spans, key=lambda g: g[1] - g[0])
-            xm = max(clampx(h_to_x(a)) + 4, xd0 + 78)      # clear of the "dark" label
-            if clampx(h_to_x(b)) - xm > 80:
-                cv.create_text(xm, y0 + 13, anchor="w", fill=P["moon"],
-                               font=("Helvetica", 8), text=f"moon up · {illum}%")
+            sky_labels.append((max(clampx(h_to_x(a)), xd0), clampx(h_to_x(b)), P["moon"],
+                               f"moon up · {illum}%"))
+        x_free = LW
+        for xa, xb, col, txt in sorted(sky_labels, key=lambda l: l[0]):
+            x = max(xa + 4, x_free)
+            it = cv.create_text(x, y0 + 13, anchor="w", fill=col, font=("Helvetica", 8), text=txt)
+            bx = cv.bbox(it)
+            if bx[2] > min(xb, cw - RM) - 2:
+                cv.delete(it)                  # no room left in its stretch
+                continue
+            x_free = bx[2] + 10
+
+        # ── cloud forecast row ──
+        self._draw_cloud_row(ax, TOOL + AXH + SKY + 3, h_to_x, clampx, cw, RM, LW, P)
 
         # ── lanes ──
         ink_font = ("Helvetica", 9, "bold")
         y = lanes_top
         for (lane, gis, spans, rows, n_rows), lh in zip(lane_layout, lane_hs):
             ly0, ly1 = y, y + lh
-            accent = self._get_rig_accent_color(*lane)
+            accent = self._get_rig_accent_color(lane[0], lane[1])
             blk = self._gantt_mix(accent, 0.42, P["bg"]) if self.night_mode else accent
             # label column
             cv.create_rectangle(0, ly0, 3, ly1, fill=blk, outline="")
-            cv.create_text(12, ly0 + 4, anchor="nw", text=(lane[0] or "?")[:20],
-                           fill=P["text"], font=("Helvetica", 10, "bold"))
-            cv.create_text(12, ly0 + 19, anchor="nw", text=(lane[1] or "")[:24],
-                           fill=P["dim"], font=("Helvetica", 8))
+            unsaved = self._draw_lane_label(lane, lane_info.get(lane, []), ly0, P)
             pairs, clash = overlap_info([(a, b) for _, a, b in spans])
             past = any(b > groups[gi]["we"] + 1e-6 for gi, _, b in spans)
             if pairs:
@@ -16066,6 +16755,12 @@ class AstroApp:
                 used = (ax["de"] - ax["ds"]) - sum(z - a for a, z in _free_gaps(busy, ax["ds"], ax["de"]))
                 pill, kind = f"OK · {max(0.0, ax['de'] - ax['ds'] - used):.1f}h free", "ok"
             self._g_chip(12, ly0 + 34, pill, "", P, kind, font=("Helvetica", 8), h=17)
+            if unsaved:
+                self._g_chip(12, ly0 + 54, "☆ Save as rig",
+                             "saverig:%s|%s|%s" % lane, P, "warn", font=("Helvetica", 8), h=17)
+            busy_real = [(groups[gi]["start_h"], groups[gi]["start_h"] + groups[gi]["dur"])
+                         for gi in gis if groups[gi]["ws"] is not None]
+            self._gantt_lane_rects.append((lane, ly0, ly1, busy_real))
             # lane body
             self._g_rrect(LW, ly0, cw - RM, ly1, 9, fill=P["lane"], outline=P["lane_edge"])
             cv.create_rectangle(max(LW + 2, xd0), ly0 + 1, min(cw - RM - 2, xd1), ly1 - 1,
@@ -16140,6 +16835,16 @@ class AstroApp:
                 if pv is None and g["ws"] is not None:
                     self._gantt_row_info.append((by0, by1, gi, bx0, bx1, a))
                     self._gantt_drag_bounds[gi] = (g["ws"], g["we"])
+                if is_sel and pv is None and self._gantt_drag_idx is None:
+                    # ✕ on the selected block's top-right corner removes it
+                    xr, yr, rr = min(bx1, cw - RM - 9) - 2, by0 + 2, 8
+                    tag = ("btn:rmblock:%d" % gi,)
+                    cv.create_oval(xr - rr, yr - rr, xr + rr, yr + rr, fill=P["red_bg"],
+                                   outline=P["red"], width=2, tags=tag)
+                    cv.create_text(xr, yr, text="✕", fill=P["red_ink"],
+                                   font=("Helvetica", 8, "bold"), tags=tag)
+            if pv is None and self._gantt_drag_idx is None and self._gap_picks_on():
+                self._draw_gap_picks(lane, busy_real, ax, ly0, ly1, h_to_x, P)
             # clash hatch along the lane bottom
             for a, b in clash:
                 hx0, hx1 = clampx(h_to_x(a)), clampx(h_to_x(b))
@@ -16148,6 +16853,27 @@ class AstroApp:
                 while xx < hx1:
                     cv.create_line(xx, ly1 - 1, min(xx + 5, hx1), ly1 - 6, fill=P["red"])
                     xx += 5
+            y = ly1 + 6
+
+        # ── "＋ New lane" row while a search-list row is dragged ──
+        if newlane is not None and newlane["key"] not in lanes:
+            ly0, ly1 = y, y + 58
+            cv.create_rectangle(0, ly0, 3, ly1, fill=P["accent"], outline="")
+            cv.create_text(12, ly0 + 6, anchor="nw", text="＋ New lane", fill=P["accent"],
+                           font=("Helvetica", 10, "bold"))
+            _fs = tkfont.Font(family="Helvetica", size=8)
+            _nl = newlane["label"]
+            while _nl and _fs.measure(_nl) > LW - 18:
+                _nl = _nl[:-2] + "…"
+            cv.create_text(12, ly0 + 22, anchor="nw", text=_nl, fill=P["dim"],
+                           font=("Helvetica", 8))
+            cv.create_text(12, ly0 + 35, anchor="nw",
+                           text="active rig" if newlane.get("saved") else "active rig · not saved",
+                           fill=P["dim"] if newlane.get("saved") else P["warn"],
+                           font=("Helvetica", 8, "italic"))
+            self._g_rrect(LW, ly0, cw - RM, ly1, 9, fill=P["bg"], outline=P["accent"],
+                          width=2, dash=(6, 4))
+            self._gantt_lane_rects.append((newlane["key"], ly0, ly1, []))
             y = ly1 + 6
 
         # ── won't-fit tray ──
@@ -16201,6 +16927,602 @@ class AstroApp:
                 xn = h_to_x(now_h)
                 cv.create_line(xn, TOOL + AXH, xn, lanes_top + sum(lane_hs) + 6 * len(lane_hs),
                                fill=P["now"], dash=(4, 2))
+
+    # ── 2d: lane rigs, drops from the search list, gap picks ─────────────
+    def _row_reducer(self, e):
+        """A plan row's reducer as a float — rows saved before reducers were
+        stored borrow a saved rig with the same scope + camera, else 1.0."""
+        red = e.get("reduction")
+        if red is None:
+            twin = next((r for r in self.data.get("settings", {}).get("rigs", [])
+                         if r.get("scope") == e.get("scope") and r.get("camera") == e.get("camera")),
+                        None)
+            red = twin.get("reduction") if twin else 1.0
+        return self._red_float(red)
+
+    def _lane_key(self, e):
+        """The Night Strip lane a plan row sits on: scope + camera + reducer
+        (a reducer change is a different rig, like a new camera)."""
+        return (e.get("scope", ""), e.get("camera", ""), round(self._row_reducer(e), 3))
+
+    def _lane_rigs(self, lane):
+        """The distinct rigs on a lane (scope + camera): one dict per
+        reducer + filter set used by its plan rows, with the saved rig it
+        matches (or None)."""
+        scope, cam = lane[0], lane[1]
+        color = self._camera_is_color(cam)
+        out, seen = [], set()
+        for e in self._plan_entries:
+            if e.get("scope") != scope or e.get("camera") != cam:
+                continue
+            if len(lane) > 2 and self._lane_key(e) != tuple(lane):
+                continue
+            red = self._row_reducer(e)
+            filt = "" if color else (e.get("filter_mode") or "")
+            k = (round(red, 3), filt)
+            if k in seen:
+                continue
+            seen.add(k)
+            out.append({"red": red, "filt": filt, "fm": e.get("filter_mode") or "",
+                        "saved": self._rig_matching(scope, cam, red, filt)})
+        return out
+
+    def _draw_lane_label(self, lane, rigs, ly0, P):
+        """A lane's title (rig name, or scope + TRIAL) and its detail line.
+        Returns True when the lane has a rig that isn't saved."""
+        cv = self.queue_gantt
+        scope, cam = lane[0], lane[1]
+        maxw = self._G_LW - 18
+        fb = tkfont.Font(family="Helvetica", size=10, weight="bold")
+        fs = tkfont.Font(family="Helvetica", size=8)
+
+        def fit(text, f, w):
+            while text and f.measure(text) > w:
+                text = text[:-2] + "…" if len(text) > 2 else ""
+            return text
+        unsaved = any(r["saved"] is None for r in rigs)
+        short_cam = self._short_camera(cam)
+        if len(rigs) == 1 and not unsaved:
+            r = rigs[0]
+            title = r["saved"].get("name", scope)
+            sub = f"{scope} · {short_cam} · {self._red_str(r['red'])}"
+        elif len(rigs) <= 1:
+            # unsaved: the gear is the title, TRIAL says it isn't a saved rig
+            r = rigs[0] if rigs else {"red": 1.0}
+            title = scope or "?"
+            sub = f"{short_cam} · {self._red_str(r['red'])}"
+        else:
+            # several rigs on one camera: name them by what differs
+            title = scope or "?"
+            same_red = len({round(r["red"], 3) for r in rigs}) == 1
+            same_f = len({r["filt"] for r in rigs}) == 1
+            names = [(r["filt"] or "color") if same_red else
+                     self._red_str(r["red"]) if same_f else
+                     f"{r['filt'] or 'color'} {self._red_str(r['red'])}" for r in rigs]
+            sub = f"{len(rigs)} rigs · " + ", ".join(names)
+        tag_w = (fs.measure("TRIAL") + 8) if unsaved else 0
+        title = fit(title, fb, maxw - tag_w - (6 if unsaved else 0))
+        cv.create_text(12, ly0 + 4, anchor="nw", text=title, fill=P["text"],
+                       font=("Helvetica", 10, "bold"))
+        if unsaved:
+            tx = 12 + fb.measure(title) + 6
+            cv.create_rectangle(tx, ly0 + 5, tx + tag_w, ly0 + 17, fill=P["warn_bg"],
+                                outline=P["warn_edge"])
+            cv.create_text(tx + tag_w / 2.0, ly0 + 11, text="TRIAL", fill=P["warn"],
+                           font=("Helvetica", 7, "bold"))
+        cv.create_text(12, ly0 + 19, anchor="nw", text=fit(sub, fs, maxw), fill=P["dim"],
+                       font=("Helvetica", 8))
+        return unsaved
+
+    @staticmethod
+    def _short_camera(cam):
+        """Camera name without a short maker prefix: "ZWO 6200MM Pro" →
+        "6200MM Pro" (lane labels are narrow)."""
+        w = (cam or "").split()
+        if len(w) > 1 and w[0].isalpha() and w[0].isupper() and len(w[0]) <= 4:
+            return " ".join(w[1:])
+        return cam or ""
+
+    def _save_lane_rigs(self, lane):
+        """☆ Save as rig on a lane: name and save each unsaved rig on it
+        (Explore's prompt and save)."""
+        scope, cam = lane[0], lane[1]
+        rigs = [r for r in self._lane_rigs(lane) if r["saved"] is None]
+        saved_names = []
+        for r in rigs:
+            init = f"{scope} · {cam}" + (f" · {r['filt']}" if len(rigs) > 1 and r["filt"] else "")
+            name = simpledialog.askstring(
+                "Save as rig", f"Name this rig:\n{scope} · {cam} · {self._red_str(r['red'])}"
+                + (f" · {r['filt']}" if r["filt"] else ""),
+                initialvalue=init, parent=self.root)
+            if not name or not name.strip():
+                continue
+            if name.strip() == "Custom…":
+                messagebox.showerror("Reserved name",
+                                     "\"Custom…\" is a reserved label — please choose another name.")
+                continue
+            snap = {"scope": scope, "reduction": self._red_str(r["red"]),
+                    "camera": cam, "filter": r["filt"]}
+            if self._save_rig_snapshot(name, snap, parent=self.root):
+                saved_names.append(name.strip())
+        if saved_names:
+            if (self.scope_choice.get() == scope and self.camera_choice.get() == cam
+                    and self.rig_choice.get() == "Custom…"):
+                m = self._rig_matching(scope, cam, self.reduction_factor.get(),
+                                       "" if self._camera_is_color(cam) else self.filter_mode.get())
+                if m is not None:
+                    self.data.setdefault("settings", {})["active_rig"] = m.get("name", "")
+            self._update_rig_indicator()
+            if getattr(self, "_explore_rigs", None):
+                self._explore_refresh_cards()
+            self._show_toast("Saved rig: " + ", ".join(saved_names))
+        self._draw_queue_gantt()
+
+    # ── cloud forecast ─────────────────────────────────────────────────
+    def _cloud_key(self, ax):
+        return (round(ax["lat"], 3), round(ax["lon"], 3), round(ax["d0"], 2))
+
+    def _cloud_state(self, ax):
+        """('ok', samples, fetched_ts) | ('loading',) | ('note', text) for
+        tonight's axis; starts a background fetch when needed."""
+        plan_day = _planning_local_noon().date()
+        ahead = (plan_day - datetime.now().date()).days
+        if ahead > 15:
+            return ("note", "no cloud forecast this far ahead (16 days max)")
+        if ahead < -90:
+            return ("note", "no cloud forecast for that long ago")
+        key = self._cloud_key(ax)
+        cache = self.__dict__.setdefault("_cloud_cache", {})
+        hit = cache.get(key)
+        now = time.time()
+        if hit is not None:
+            ok, payload, ts = hit
+            if now - ts < (CLOUD_TTL_S if ok else CLOUD_FAIL_TTL_S):
+                return ("ok", payload, ts) if ok else ("note", payload)
+        inflight = self.__dict__.setdefault("_cloud_inflight", set())
+        if key not in inflight:
+            inflight.add(key)
+            d_end = ax["d0"] + (ax["de"] - ax["ds"]) / 24.0
+            to_date = lambda jd: datetime.fromtimestamp((jd - 2440587.5) * 86400.0, timezone.utc).strftime("%Y-%m-%d")
+            url = cloud_url(ax["lat"], ax["lon"], to_date(ax["d0"] - 0.1), to_date(d_end + 0.1))
+            threading.Thread(target=self._cloud_fetch, args=(key, url), daemon=True,
+                             name="cloud-forecast").start()
+        if hit is not None and hit[0]:
+            return ("ok", hit[1], hit[2])          # keep showing the old one while refreshing
+        return ("loading",)
+
+    def _cloud_fetch(self, key, url):
+        """Background: fetch + parse, then redraw the strip on the Tk thread."""
+        try:
+            with _urlopen(url, 20) as resp:
+                js = json.loads(resp.read().decode("utf-8"))
+            res = (True, parse_clouds(js), time.time())
+        except urllib.error.HTTPError as exc:
+            try:
+                reason = json.loads(exc.read().decode("utf-8")).get("reason", "")
+            except Exception:      # noqa: BLE001
+                reason = ""
+            sys.stderr.write(f"[clouds] {url} → HTTP {exc.code} {reason}\n")
+            res = (False, "no cloud forecast for this night", time.time())
+        except Exception as exc:   # noqa: BLE001 — offline, DNS, timeout, bad JSON
+            sys.stderr.write(f"[clouds] {url} → {exc!r}\n")
+            res = (False, "cloud forecast unavailable (offline?)", time.time())
+
+        def _land():
+            self.__dict__.setdefault("_cloud_cache", {})[key] = res
+            self.__dict__.setdefault("_cloud_inflight", set()).discard(key)
+            self._draw_queue_gantt()
+        try:
+            self.root.after(0, _land)
+        except Exception:          # noqa: BLE001 — app closing
+            pass
+
+    def _draw_cloud_row(self, ax, y0, h_to_x, clampx, cw, RM, LW, P):
+        """CLOUD row: hourly cells clear → overcast, the clearest stretch
+        labeled, or a short note."""
+        cv = self.queue_gantt
+        y1 = y0 + self._G_CLOUD_H - 6
+        self._gantt_cloud = None
+        cv.create_text(LW - 10, (y0 + y1) / 2, text="CLOUD", anchor="e", fill=P["dim"],
+                       font=("Helvetica", 8, "bold"))
+        self._g_rrect(LW, y0, cw - RM, y1, 5, fill=P["lane"], outline="")
+        st = self._cloud_state(ax)
+        if st[0] != "ok":
+            cv.create_text(LW + 8, (y0 + y1) / 2, anchor="w", fill=P["dim"],
+                           font=("Helvetica", 8, "italic"),
+                           text="fetching cloud forecast…" if st[0] == "loading" else st[1])
+            return
+        samples, fetched = st[1], st[2]
+        nm = self.night_mode
+        over = "#c25050" if nm else "#cbd5e1"
+        cells = []
+        for ts, tot, lo, mid, hi in samples:
+            # place each hour by its real time (the request spans two
+            # calendar days — time of day alone would fold them together)
+            h = ax["ds"] + ((ts / 86400.0 + 2440587.5) - ax["d0"]) * 24.0
+            if h + 1.0 <= ax["ax0"] or h >= ax["ax1"]:
+                continue
+            x0, x1 = clampx(h_to_x(h)), clampx(h_to_x(h + 1.0))
+            if x1 - x0 < 1:
+                continue
+            col = self._gantt_mix(over, 0.12 + 0.78 * max(0.0, min(1.0, tot / 100.0)), P["lane"])
+            cv.create_rectangle(x0, y0 + 1, x1, y1 - 1, fill=col, outline=P["lane"])
+            cells.append((h, tot, lo, mid, hi))
+        if not cells:
+            cv.create_text(LW + 8, (y0 + y1) / 2, anchor="w", fill=P["dim"],
+                           font=("Helvetica", 8, "italic"), text="no cloud forecast for this night")
+            return
+        self._gantt_cloud = {"y0": y0, "y1": y1, "cells": cells, "fetched": fetched}
+        clear = clear_stretch([(c[0], c[1]) for c in cells], ax["ds"], ax["de"])
+        if clear is not None:
+            a, b = clear
+            cv.create_text((h_to_x(a) + h_to_x(b)) / 2, (y0 + y1) / 2, fill=P["ok"],
+                           font=("Helvetica", 8, "bold"),
+                           text=f"clear {_fmt_hm(a)}–{_fmt_hm(b)}")
+        else:
+            dark = [c[1] for c in cells if ax["ds"] <= c[0] + 0.5 <= ax["de"]]
+            txt = "overcast" if dark and min(dark) >= 75 else "no clear hours"
+            cv.create_text(h_to_x(ax["ds"]) + 6, (y0 + y1) / 2, anchor="w", fill=P["text"],
+                           font=("Helvetica", 8, "bold"), text=txt)
+
+    def _cloud_hover(self, event):
+        """Hovering the CLOUD row: that hour's cloud in the toolbar readout."""
+        cl = getattr(self, "_gantt_cloud", None)
+        item = getattr(self, "_gantt_hover_item", None)
+        if not cl or item is None or not (cl["y0"] <= event.y <= cl["y1"]) or event.x < self._G_LW:
+            if getattr(self, "_cloud_hovering", False):
+                self._cloud_hovering = False
+                self._gantt_hover_gi = -1          # force the legend back
+                self._gantt_set_hover(None)
+            return False
+        h = self._gantt_ax_start + (event.x - self._G_LW) / self._gantt_pw * self._gantt_ax_range
+        cell = next((c for c in cl["cells"] if c[0] <= h < c[0] + 1.0), None)
+        if cell is None:
+            return False
+        h0, tot, lo, mid, hi = cell
+        parts = " · ".join(f"{n} {v:.0f}" for n, v in (("low", lo), ("mid", mid), ("high", hi))
+                           if v is not None)
+        fetched = datetime.fromtimestamp(cl["fetched"]).strftime("%H:%M")
+        cv = self.queue_gantt
+        cv.delete("legend")
+        self._gantt_hover_gi = None
+        self._cloud_hovering = True
+        cv.itemconfig(item, fill=self._gantt_palette()["text"],
+                      text=f"{_fmt_hm(h0)} · {tot:.0f}% cloud" + (f" ({parts})" if parts else "")
+                           + f" · forecast {fetched}")
+        return True
+
+    def _gap_picks_on(self):
+        return bool(self.data.get("settings", {}).get("gap_picks", True))
+
+    def _lane_rig(self, lane):
+        """The rig a target dropped on ``lane`` (scope, camera, reducer)
+        joins: the chips' filter set when they show this exact rig's gear,
+        else the lane's first plan row's."""
+        scope, cam = lane[0], lane[1]
+        lane_red = lane[2] if len(lane) > 2 else None
+        chips_here = (hasattr(self, "scope_choice") and self.scope_choice.get() == scope
+                      and self.camera_choice.get() == cam
+                      and (lane_red is None or abs(self._red_float(self.reduction_factor.get())
+                                                   - lane_red) < 1e-6))
+        if chips_here:
+            red = self._red_float(self.reduction_factor.get())
+            fm = self.filter_mode.get()
+        else:
+            row = next((e for e in self._plan_entries
+                        if e.get("scope") == scope and e.get("camera") == cam
+                        and (lane_red is None or self._lane_key(e) == tuple(lane))), {})
+            red = lane_red if lane_red is not None else (
+                self._row_reducer(row) if row else 1.0)
+            fm = row.get("filter_mode") or self.filter_mode.get()
+        filt = "" if self._camera_is_color(cam) else fm
+        saved = self._rig_matching(scope, cam, red, filt)
+        label = (saved.get("name") if saved
+                 else f"{scope} · {self._short_camera(cam)} · {self._red_str(red)}")
+        return {"scope": scope, "camera": cam, "reduction": red, "filter_mode": fm,
+                "label": label, "saved": saved is not None}
+
+    def _rig_score(self, t, inp, rig):
+        """Tonight score of ``t`` on ``rig`` (see _grid_scores, which does
+        the same for the active rig)."""
+        fov = self._rig_fov(rig["scope"], rig["camera"], rig["reduction"])
+        fr = self._target_framing(t, fov[0], fov[1]) if fov and fov[0] > 0 else None
+        nb = 0.0
+        if not self._camera_is_color(rig["camera"]):
+            mem = (self.data.get("filter_sets", {}).get(rig["filter_mode"]) or {}).get("members") or []
+            nb = sum(1 for m in mem if m.get("type") == "narrowband") / len(mem) if mem else 0.0
+        score, parts = tonight_score(inp, fr["span_pct"] if fr else None,
+                                     fr["fits"] if fr else True, nb)
+        return score, parts, inp, fr
+
+    def _jd_to_axis_h(self, jd, ax):
+        off = _utc_offset_hours()
+        return _norm_h((((jd + 0.5) % 1.0) * 24.0 + off) % 24.0, ax["ax0"])
+
+    def _target_window_h(self, t, ax):
+        """The target's dark window tonight as (ws, we) on the strip axis,
+        or (None, None) — the same calculation the plan rows store."""
+        try:
+            w0, w1, hrs, _pt, _pa, _d = _calc_best_imaging_window(
+                t["ra_deg"], t["dec_deg"], ax["lat"], ax["lon"], min_alt=self._min_alt())
+        except Exception:      # noqa: BLE001 — no window rather than no drag
+            return None, None
+        h0, h1 = self._parse_h(w0), self._parse_h(w1)
+        if not hrs or h0 is None or h1 is None:
+            return None, None
+        ws = _norm_h(h0, ax["ax0"])
+        we = h1 if h1 > ws else h1 + 24.0
+        while we - ws > 24.0:
+            we -= 24.0
+        return ws, we
+
+    def _plan_add_on_lane(self, t, rig, start_h, dur_h):
+        """Add ``t`` on ``rig`` at ``start_h`` for ``dur_h`` hours (one Undo
+        step). False when it's already on that lane."""
+        key = (rig["scope"], rig["camera"], round(rig["reduction"], 3))
+        if any(e["target_id"] == t["id"] and self._lane_key(e) == key for e in self._plan_entries):
+            self._gantt_show_note(f"{t['id']} is already on {rig['label']} — drag its block to move it")
+            return False
+        self._mark_grid_touched(t["id"])
+        self._add_target_to_plan_direct(
+            t, rig["scope"], rig["camera"], self.bortle_choice.get(), rig["filter_mode"],
+            rig["reduction"], rotation_angle=self._screen_to_sky_pa(0.0),
+            framed_ra_deg=None, framed_dec_deg=None, report_text="",
+            confirm_short_window=False, alloc_override=dur_h,
+            start_override=_fmt_hm(start_h))
+        return True
+
+    # gap picks ─────────────────────────────────────────────────────────
+    def _gap_candidates(self):
+        """Search-list targets (with tonight-score inputs) not yet planned."""
+        cache = getattr(self, "_grid_scan_cache", None)
+        inputs = getattr(self, "_grid_inputs", None) or {}
+        if not cache:
+            return []
+        planned = {e["target_id"] for e in self._plan_entries}
+        return [t for t, _a, _r in cache[1]
+                if t["id"] not in planned and (inputs.get(t["id"]) or {}).get("win_jd")]
+
+    def _draw_gap_picks(self, lane, busy, ax, ly0, ly1, h_to_x, P):
+        """Dashed '＋ NAME · score' chips in each free gap of 45 min+."""
+        cv = self.queue_gantt
+        gaps = [g for g in _free_gaps(sorted(busy), ax["ds"], ax["de"])
+                if g[1] - g[0] >= SUGGEST_MIN_GAP_H - 1e-9]
+        if not gaps:
+            return
+        cands = self._gap_candidates()
+        if not cands:
+            return
+        rig = self._lane_rig(lane)
+        inputs = self._grid_inputs
+        default_h = self._get_default_alloc_hrs()
+        used = {p["t"]["id"] for p in self._gantt_picks}
+        scored = sorted(((self._rig_score(t, inputs[t["id"]], rig), t) for t in cands),
+                        key=lambda st: -st[0][0])
+        font = ("Helvetica", 8)
+        fm = tkfont.Font(family=font[0], size=font[1])
+        for a, b in gaps:
+            x0, x1 = h_to_x(a) + 5, h_to_x(b) - 5
+            if x1 - x0 < 60:
+                continue
+            ym = (ly0 + ly1) / 2.0
+            self._g_rrect(h_to_x(a) + 1, ly0 + 4, h_to_x(b) - 1, ly1 - 4, 6,
+                          fill="", outline=P["ok_edge"], dash=(3, 3))
+            x, n = x0, 0
+            for sc, t in scored:
+                if n >= 3 or t["id"] in used or sc[0] <= 0:
+                    continue
+                inp = sc[2]
+                ws = self._jd_to_axis_h(inp["win_jd"][0], ax)
+                we = ws + (inp["win_jd"][1] - inp["win_jd"][0]) * 24.0
+                fill = gap_fill((a, b), ws, we, default_h)
+                if fill is None or fill[1] < min(SUGGEST_MIN_GAP_H, (b - a)) * 0.6:
+                    continue
+                text = f"＋ {t['id']} · {sc[0]}"
+                w = fm.measure(text) + 16
+                if x + w > x1:
+                    break
+                i = len(self._gantt_picks)
+                self._gantt_picks.append({"t": t, "rig": rig, "start": fill[0], "dur": fill[1],
+                                          "score": sc, "gap": (a, b)})
+                used.add(t["id"])
+                tag = ("btn:pick:%d" % i,)
+                self._g_rrect(x, ym - 9, x + w, ym + 9, 9, fill=P["ok_bg"], outline=P["ok"],
+                              dash=(3, 2), tags=tag)
+                cv.create_text(x + w / 2.0, ym, text=text, fill=P["ok_ink"], font=font, tags=tag)
+                x += w + 6
+                n += 1
+
+    def _gap_pick_add(self, i):
+        picks = getattr(self, "_gantt_picks", [])
+        if not (0 <= i < len(picks)):
+            return
+        p = picks[i]
+        self._gap_tip_hide()
+        self._plan_add_on_lane(p["t"], p["rig"], p["start"], p["dur"])
+
+    def _gap_tip_show(self, i, event):
+        if i == getattr(self, "_gap_tip_i", None):
+            return
+        self._gap_tip_hide()
+        picks = getattr(self, "_gantt_picks", [])
+        if i is None or not (0 <= i < len(picks)):
+            return
+        p = picks[i]
+        t, sc = p["t"], p["score"]
+        title = (f"{t['id']} · {sc[0]} on {p['rig']['label']} · "
+                 f"{_fmt_hm(p['start'])}–{_fmt_hm(p['start'] + p['dur'])}")
+        self._gap_tip_i = i
+        self._gap_tip = ScoreTip.popup(self.queue_gantt, event.x_root + 14, event.y_root + 12,
+                                       title, self._score_tip_lines(t, sc), self.night_mode)
+
+    def _gap_tip_hide(self):
+        tip = getattr(self, "_gap_tip", None)
+        self._gap_tip, self._gap_tip_i = None, None
+        if tip is not None:
+            try:
+                tip.destroy()
+            except tk.TclError:
+                pass
+
+    # dragging a search-list row ────────────────────────────────────────
+    def _bind_row_drag(self, widget, t, skip=()):
+        """Let a search-list row (and its children, except ``skip``) be
+        dragged onto the Night Strip."""
+        if widget in skip:
+            return
+        widget.bind("<ButtonPress-1>", lambda e, tt=t: self._row_drag_press(e, tt), add="+")
+        widget.bind("<B1-Motion>", self._row_drag_motion, add="+")
+        widget.bind("<ButtonRelease-1>", self._row_drag_release, add="+")
+        for c in widget.winfo_children():
+            self._bind_row_drag(c, t, skip)
+
+    def _row_drag_press(self, event, t):
+        self._row_drag = {"t": t, "x": event.x_root, "y": event.y_root, "on": False,
+                          "drop": None}
+
+    def _row_drag_motion(self, event):
+        d = getattr(self, "_row_drag", None)
+        if d is None:
+            return
+        if not d["on"]:
+            if abs(event.x_root - d["x"]) + abs(event.y_root - d["y"]) < 8:
+                return
+            self._row_drag_begin(d)
+        self._row_drag_update(d, event)
+
+    def _row_drag_begin(self, d):
+        """The press became a drag: float a chip and work out the window."""
+        d["on"] = True
+        # The active rig has no lane yet: offer a "＋ New lane" row to drop on
+        scope, cam = self.scope_choice.get(), self.camera_choice.get()
+        key = (scope, cam, round(self._red_float(self.reduction_factor.get()), 3))
+        if scope and cam and not any(self._lane_key(e) == key for e in self._plan_entries):
+            lr = self._lane_rig(key)
+            self._gantt_newlane = {"key": key, "label": lr["label"], "saved": lr["saved"]}
+        self._draw_queue_gantt()             # new-lane row / note room
+        t = d["t"]
+        ax = self._gantt_axis()
+        d["ax"] = ax if isinstance(ax, dict) else None
+        d["ws"], d["we"] = self._target_window_h(t, ax) if d["ax"] else (None, None)
+        sc = (getattr(self, "_grid_last_scores", {}) or {}).get(t["id"])
+        nm = self.night_mode
+        txt = f"{t['id']}" + (f" · {sc[0]}" if sc else "")
+        if d["ws"] is None:
+            txt += " · not up in the dark tonight"
+        chip = tk.Label(self.root, text=txt, font=("Helvetica", 10, "bold"),
+                        bg="#1a0000" if nm else "#13202f", fg="#cc0000" if nm else "#e6edf5",
+                        padx=10, pady=4, highlightthickness=1,
+                        highlightbackground="#661111" if nm else "#38bdf8")
+        d["chip"] = chip
+        self.root.config(cursor="fleur")
+
+    def _row_drag_update(self, d, event):
+        chip = d["chip"]
+        chip.place(x=event.x_root - self.root.winfo_rootx() + 14,
+                   y=event.y_root - self.root.winfo_rooty() + 10)
+        chip.lift()
+        d["drop"] = None
+        cv = getattr(self, "queue_gantt", None)
+        over = cv is not None and self.root.winfo_containing(event.x_root, event.y_root) is cv
+        self._drop_overlay_clear()
+        if not over or d["ax"] is None or not getattr(self, "_gantt_lane_rects", None):
+            return
+        cx, cy = event.x_root - cv.winfo_rootx(), event.y_root - cv.winfo_rooty()
+        lane_hit = next((r for r in self._gantt_lane_rects if r[1] <= cy <= r[2]), None)
+        if lane_hit is None:
+            return
+        lane, ly0, ly1, busy = lane_hit
+        chip.place_forget()          # over a lane the ghost block names the target
+        P = self._gantt_palette()
+        if self._gantt_preview is not None:
+            self._drop_note(cx, ly1, "Apply or Cancel the preview first", P, bad=True)
+            return
+        if d["ws"] is None:
+            self._drop_note(cx, ly1, f"{d['t']['id']} isn't up in the dark tonight", P, bad=True)
+            return
+        ax0, rng, pw = self._gantt_ax_start, self._gantt_ax_range, self._gantt_pw
+        LW = self._G_LW
+        to_x = lambda h: LW + (h - ax0) / rng * pw
+        cursor_h = ax0 + (cx - LW) / pw * rng
+        rig = self._lane_rig(lane)
+        default_h = self._get_default_alloc_hrs()
+        free = bool(event.state & 0x0001)                        # Shift
+        res = plan_drop(cursor_h, d["ws"], d["we"], busy, default_h, free=free)
+        # window line + glowing gaps
+        cv.create_line(to_x(d["ws"]), ly0 + 3, to_x(d["we"]), ly0 + 3, fill=P["warn"],
+                       width=3, tags="dropghost")
+        if not free:
+            for a, b in _free_gaps([(max(a, d["ws"]), min(b, d["we"])) for a, b in busy
+                                    if b > d["ws"] and a < d["we"]], d["ws"], d["we"]):
+                if b - a >= DROP_MIN_GAP_H:
+                    self._g_rrect(to_x(a) + 1, ly0 + 6, to_x(b) - 1, ly1 - 4, 6, fill=P["ok_bg"],
+                                  outline=P["ok"], dash=(3, 3), tags="dropghost")
+        if res is None:
+            self._drop_note(cx, ly1, f"No free time in {d['t']['id']}'s window on this lane"
+                                     " — hold Shift to overlap", P, bad=True)
+            return
+        st, du = res["start"], res["dur"]
+        bad = res["overlap"]
+        col = P["red"] if bad else P["accent"]
+        self._g_rrect(to_x(st), ly0 + 8, to_x(st + du), ly1 - 6, 7, fill="", outline=col,
+                      width=2, dash=(5, 3), tags="dropghost")
+        cv.create_text(to_x(st) + 7, ly0 + 12, anchor="nw", fill=col, tags="dropghost",
+                       font=("Helvetica", 9, "bold"),
+                       text=f"{d['t']['id']}  {_fmt_hm(st)}–{_fmt_hm(st + du)} · {du:.1f}h")
+        if bad:
+            note = "overlaps a booked block"
+        elif res["short"]:
+            note = f"fills the {du:.1f}h gap · ⇧ drag keeps {default_h:.1f}h"
+        else:
+            note = f"{du:.1f}h"
+        nl = getattr(self, "_gantt_newlane", None)
+        where = (f"new {rig['label']} lane" if nl is not None and nl["key"] == lane
+                 else rig["label"])
+        self._drop_note(to_x(st), ly1, f"→ {where} · {note}", P, bad=bad)
+        d["drop"] = (rig, st, du)
+
+    def _drop_note(self, x, y, text, P, bad=False):
+        cv = self.queue_gantt
+        item = cv.create_text(x + 8, y + 4, anchor="nw", text=text, tags="dropghost",
+                              fill=P["red_ink"] if bad else P["text"], font=("Helvetica", 8))
+        x0, y0, x1, y1 = cv.bbox(item)
+        r = cv.create_rectangle(x0 - 5, y0 - 2, x1 + 5, y1 + 2, tags="dropghost",
+                                fill=P["red_bg"] if bad else P["btn"],
+                                outline=P["red_edge"] if bad else P["accent"])
+        cv.tag_raise(item, r)
+
+    def _drop_overlay_clear(self):
+        cv = getattr(self, "queue_gantt", None)
+        if cv is not None:
+            cv.delete("dropghost")
+
+    def _row_drag_release(self, event):
+        d = getattr(self, "_row_drag", None)
+        self._row_drag = None
+        if d is None or not d["on"]:
+            return
+        try:
+            d["chip"].destroy()
+        except tk.TclError:
+            pass
+        self.root.config(cursor="")
+        self._drop_overlay_clear()
+        # Drop only where the pointer is now — let go anywhere off the
+        # Night Strip and nothing is added.
+        cv = getattr(self, "queue_gantt", None)
+        here = None
+        try:
+            here = self.root.winfo_containing(event.x_root, event.y_root)
+        except (tk.TclError, AttributeError):
+            pass
+        self._gantt_newlane = None
+        if d.get("drop") and cv is not None and here is cv:
+            rig, st, du = d["drop"]
+            if not self._plan_add_on_lane(d["t"], rig, st, du):
+                self._draw_queue_gantt()
+        else:
+            self._draw_queue_gantt()            # back to its normal height, no new-lane row
 
     # ── Gantt drag interactions ───────────────────────────────────────────────
 
@@ -16292,7 +17614,21 @@ class AstroApp:
 
     def _gantt_motion(self, event):
         """Hand cursor on buttons, move cursor on draggable blocks."""
-        if self._gantt_button_at(event.x, event.y):
+        act = self._gantt_button_at(event.x, event.y)
+        self._gap_tip_show(int(act[5:]) if act and act.startswith("pick:") else None, event)
+        if not act and self._cloud_hover(event):
+            return
+        if act and act.startswith("rmblock:"):
+            gi = int(act[8:])
+            groups = getattr(self, "_gantt_groups", [])
+            item = getattr(self, "_gantt_hover_item", None)
+            if item is not None and 0 <= gi < len(groups):
+                self._gantt_hover_gi = None
+                self.queue_gantt.delete("legend")
+                self.queue_gantt.itemconfig(
+                    item, fill=self._gantt_palette()["red_ink"],
+                    text=f"Remove {groups[gi]['target_id']} from tonight · Undo puts it back")
+        if act:
             self.queue_gantt.config(cursor="hand2")
             return
         idx, _ = self._gantt_hit(event.x, event.y)

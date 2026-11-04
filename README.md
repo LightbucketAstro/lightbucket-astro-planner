@@ -29,16 +29,17 @@ In one window it:
 - 🗺️ **Opens an interactive sky map** centered on your target — a wide-field view with constellations, the Milky Way, and every deep-sky symbol labeled without overlap, plus a callout lens for crowded regions. Click any object for tonight's altitude curve and how it fits your rig, then drag and rotate your sensor frame on the map and send that framing straight to Tonight's Plan
 - 🧭 **Compares rigs on a target** on the Explore tab — overlay up to six color-coded scope/camera/reducer sensor frames on one DSS image, with a legend showing each rig's FOV, image scale, and how big the target sits in the frame (its span across the frame and its share of the sensor area); apply a saved preset from your Rig Library in one click
 - ⏱️ **Recommends a sub-exposure length** from your camera's read noise and your Bortle-class sky background — with read-noise vs sky-flux regime detection so you know *why*
-- 🌙 **Calculates tonight's imaging window** inside astronomical darkness (sun below −18°), with moonrise/moonset and per-target altitude
-- 📍 **Saves named location profiles** so dark-site travelers can switch between home and remote sites in a click — every twilight, moon, and altitude calculation follows the active site
-- 📊 **Schedules the night on the Night Strip** — commit targets straight from a live "what's up tonight" grid and see the whole night as one lane per rig: drag a block to move it, double-booked cameras are flagged, and one click packs every rig's night around each target's transit. Click a block to fine-tune its sub-exposures and hours in the Inspector
+- 🌙 **Calculates tonight's imaging window** inside astronomical darkness (sun below −18°), with moonrise/moonset, per-target altitude, each target's moon-free hours, and an hour-by-hour cloud forecast for the night
+- ⭐ **Scores every target for tonight** — a 0–100 ring on each search-list row weighs dark hours, the Moon, peak altitude and how well it fits your active rig, so **Best tonight** puts the night's best targets first
+- 📍 **Saves named location profiles** so dark-site travelers can switch between home and remote sites in a click from the header — each site keeps its own Bortle class, and every twilight, moon, cloud and altitude calculation follows the active site
+- 📊 **Schedules the night on the Night Strip** — drag a target from the search list straight into a free gap on a rig's lane (or onto a new lane), take a one-click **gap pick**, and see the whole night as one lane per rig: drag a block to move it, double-booked cameras are flagged, and one click packs every rig's night around each target's transit. Click a block to fine-tune its sub-exposures and hours in the Inspector
 - 🚀 **Exports a `.ninaTargetSet` file** you double-click into NINA's Sequencer — multi-rig plans split automatically into one file per telescope
 - 📄 **Exports a printable plan** as a plain-text summary or a self-contained HTML report that embeds each target's altitude chart and prints to PDF straight from your browser
 - 🧩 **Imports your NINA profile** — pulls in filter-wheel names (LRGB + narrowband, with a bandwidth prompt) and your configured telescope, showing a preview of exactly what will be added or updated before anything is saved, and never touches whichever filter you currently have selected
 - 🛠️ **Saves reusable equipment "rigs" and filter sets** — build a Rig Library of one-click scope + camera + reducer + filter combinations, and a Filter Library of Filter Sets that can mix LRGB and narrowband channels under a single saved filter wheel
 - 💾 **Saves and reloads sessions** as JSON, with a prompt on close so an evening's planning is never lost by accident
 - 🔴 **Switches between day and night themes** so it's legible outdoors under a red torch and indoors at a desk — in night mode even the DSS sky images turn dim red, so a bright galaxy core never spoils your dark adaptation
-- 🌆 **Keeps Bortle class as one control** — change the single header dropdown and every already-planned target's recommended exposure rescales automatically, so a plan never silently goes stale under a different sky
+- 🌆 **Keeps Bortle class as one control** — change the single header dropdown (it's remembered per site) and every already-planned target's recommended exposure rescales automatically, so a plan never silently goes stale under a different sky
 
 No account, no cloud, no subscription. Your data stays on your machine. Built as a Tkinter desktop app and shipped as native installers — no Python install required on either platform.
 
@@ -102,7 +103,7 @@ If it's useful to you too, [grab the latest release](https://github.com/Lightbuc
 
 **Requirements:** macOS 11 (Big Sur) or later. Apple Silicon only (Apple Intel support coming in a future release).
 
-1. Download **`LightbucketAstroPlanner-2.3.0.dmg`** from the release page.
+1. Download **`LightbucketAstroPlanner-2.4.0.dmg`** from the release page.
 2. Open the DMG and drag **Lightbucket Astro Planner** into your
    **Applications** folder.
 3. The first time you launch it:
@@ -121,7 +122,7 @@ If it's useful to you too, [grab the latest release](https://github.com/Lightbuc
 
 **Requirements:** Windows 10 (1909 or later) or Windows 11, 64-bit.
 
-1. Download **`LightbucketAstroPlanner-2.3.0-setup.exe`** from the
+1. Download **`LightbucketAstroPlanner-2.4.0-setup.exe`** from the
    release page.
 2. Run the installer. If **Windows Defender SmartScreen** appears:
    - Click **More info**.
@@ -181,8 +182,9 @@ per-target imaging window, so it's worth getting right.
 If you observe from more than one place, save each as a **named location
 profile**: get the coordinates right, then use the **Location** dropdown's
 **☆ Save** to name the site (your first one is created automatically as
-*Home*). Switch sites anytime from that dropdown, and use **⚙ Manage** to
-rename, update, or delete them.
+*Home*). Switch sites anytime from that dropdown — or from the **⌖ Home ▾** site
+name in the header — and use **⚙ Manage** to rename, update, or delete them.
+Each site remembers its own Bortle class.
 Auto-detect fills the fields and leaves saving to you, so detecting a new
 spot never overwrites a saved site.
 
@@ -262,7 +264,8 @@ search a target there to compare it across your gear — or switch straight to
 The app opens on **Explore**, and a compact icon sidebar switches between
 four workspaces: **Explore**, **Tonight's Plan**, **Equip**, and
 **Settings**. A slim header line stays visible across all of them: your site
-and a single **Bortle-class** control, the planning date (◀ ▶, **↩ Today**),
+(**⌖ Home ▾** — click it to switch sites; each lists its Bortle class and
+coordinates) and a single **Bortle-class** control, remembered per site, the planning date (◀ ▶, **↩ Today**),
 tonight's Dusk/Dawn (hover for civil and nautical times), the Moon (hover for
 its age and an imaging hint), **Night Mode**, and a **⋯** menu with **Open Data
 Folder** and **Clear Outside**.
@@ -456,6 +459,17 @@ color-coded object-type chip, a small altitude sparkline, a moon-condition
 icon, a capped "peak ##° · HH:MM–HH:MM" readout, and a **visibility pill**
 ("up now" / "rises HH:MM" / "—").
 
+**Tonight score.** A 0–100 ring at the left of each row (green 80+, amber
+55–79, gray below) rates the target for tonight on your active rig. Hover it
+for the breakdown: **Dark** (hours above your minimum altitude), **Moon**
+(moon-free hours, or its distance and % lit when it's up), **Altitude** (peak
+and time) and **Framing** (how big it sits on the sensor, or *too big*). A
+narrowband filter set minds the Moon less than LRGB, and switching rigs
+rescores straight away. The **Sort** line picks the order: **★ Best tonight**
+(highest score first), **Altitude** (highest peak) or **Transit** (earliest
+peak); the choice is remembered. Targets you've just touched stay pinned at
+the top under **RECENTLY TOUCHED**.
+
 Two icons on each card handle adding it to your plan. **🖼 Frame** opens the
 **Frame dialog** — an altitude/moon chart above a draggable, rotatable
 sensor-frame preview on a live DSS image. Drag to pan the frame off-center,
@@ -497,7 +511,9 @@ sub-exposures recalculated — since a scope and camera shoot through one
 reducer at a time; **Undo** puts it back.
 
 **The Night Strip** (collapsible) shows the night as **one lane per rig**
-(scope + camera). Each target is a block on its rig's lane —
+(scope, camera and reducer — the same scope and camera at 0.80× and 0.75×
+are two lanes). Each lane is titled with the saved rig's name, with scope ·
+camera · reducer under it. Each target is a block on its rig's lane —
 all its filters together. An amber **▼ cap** on a block marks its target's
 peak (transit, highest in the sky), and the block's time line reads *peak
 22:42*; a hollow cap in the same row shows a peak that falls outside the
@@ -507,14 +523,47 @@ shoot one target at a time, so blocks that overlap stack inside the lane
 with a red outline and a hatched strip under the clash, and the lane's pill
 reads *4 targets overlap* (or *runs past window*, or *OK · 1.1h free*). Above the
 lanes, a sky band shows astronomical dark, when the Moon is up, and the
-moon-free stretch. Drag a block to change its start; it stays inside that
-target's window. Click a block to open it in the Inspector.
+moon-free stretch, and a **CLOUD** row shows the hour-by-hour cloud forecast
+for that night (dark cells clear, light gray overcast) with the clearest
+stretch in the dark labeled, e.g. *clear 23:00–03:00*. Hover an hour for its
+cloud cover by layer (*01:00 · 8% cloud (low 2 · mid 0 · high 6)*). The
+forecast comes from [Open-Meteo](https://open-meteo.com/) (no account
+needed), covers up to 16 days ahead, and is refreshed hourly; offline, the
+row says so. Changing the date or the site redraws the whole strip for that
+night. Drag a block to change its start; it stays inside that
+target's window. Click a block to open it in the Inspector; a small **✕** on
+the selected block's corner takes it off tonight's plan (**Undo** puts it
+back), and it stays pinned at the top of the search list with **＋**, ready
+to drag back.
+
+**Drag to schedule.** Press a search-list row (anywhere but its icons) and
+drag it onto a lane. While you drag, the target's window shows as an amber
+line, the lane's free gaps glow, and a dashed ghost block snaps into the gap
+under the pointer, with a note such as *→ Quattro300 · fills the 2.8h gap*.
+Drop it and the target is added on **that lane's rig** (scope, camera,
+reducer and filter set), starting on a 5-minute step and sized to the gap or
+your default hours, whichever is shorter, so it never overlaps a block. Hold
+**Shift** to keep the full default hours wherever you point. Let go off the
+strip and nothing is added. When the active rig has no lane yet, a dashed
+**＋ New lane** row appears under the lanes; drop there to start one.
+Dragging a planned target onto another reducer's lane moves it there.
+
+If the rig chips show **Custom…** (a scope, camera or reducer combination
+that isn't a saved rig), the new lane is marked **TRIAL** with a **☆ Save as
+rig** chip; save it and the lane takes the new rig's name.
+
+**Gap picks.** Every free gap of 45 minutes or more in the dark offers up to
+three dashed **＋ NAME · score** chips — the best unplanned targets for that
+gap, scored on that lane's rig. Hover for the breakdown, click to add it
+sized to the gap. **＋ Gap picks** on the strip toolbar turns them off and
+on.
 
 **The Inspector** shows the selected target and its rig, a **sky strip** — a
 DSS cutout with that block's sensor frame at its saved angle and the target's
 outline at its catalog angle (a drawn view when you're offline, red in night
 mode) — then a readout (PA, span, image scale, field), the booked time, window
-and peak, and the **acquisition table**: one row per filter. Type a new
+and peak, a **Moon line** (*🌑 moon-free 3.1 h of 7.9 h · Moon 58° away, 96%
+lit*, or *moon-free all night*), and the **acquisition table**: one row per filter. Type a new
 **Sub (s)** or **Hours** and **Subs** and **Integ** follow straight away (subs =
 hours ÷ sub-exposure, rounded down), and the target's total integration
 shows on the ACQUISITION line. When the value you just typed differs from the
@@ -607,8 +656,10 @@ The **Sky-map catalog** card picks how much detail the sky map loads:
 
 Each tier downloads once, with a progress bar, and is then selectable offline.
 
-Bortle class isn't set here, or per-rig, anymore — it's the single **SKY:**
-control in the header, next to the twilight readout. Changing it immediately
+Bortle class is the single **SKY:** control in the header, next to the
+twilight readout, and it's saved with the active site: switch sites and it
+switches too (Settings shows the same control beside the Location picker).
+Changing it immediately
 re-runs analysis wherever it matters, including rescaling the exposure time
 and sub-count on every target already sitting in tonight's plan, so a plan
 built under one sky never silently goes stale under another.
@@ -642,7 +693,9 @@ Inside that folder you'll find:
 - `sessions/` — saved `.json` session plans
 - `skymap_catalog/` — Extended / Full sky-map catalog tiers, if you've
   downloaded them
-- `crash.log` — only present if the app has crashed; useful for bug reports
+- `crash.log` — written only when something goes wrong (a toast tells you,
+  once per session); it rolls over to `crash.log.1` past 512 KB. Useful for
+  bug reports
 - `skymap.log` — a short trail of sky-map events (opens, catalog loads,
   framings sent to the plan); useful for sky-map bug reports
 
@@ -999,6 +1052,31 @@ carry over as they are:
   with N targets" counts targets, not filter rows; a sky-map label no longer
   borrows another object's common name; and the app uses US spelling
   throughout.
+
+New in 2.4.0, nothing needs migrating — your equipment, sessions and plans
+carry over as they are:
+
+- **Tonight score.** Every search-list row gets a 0–100 ring for tonight on
+  your active rig (dark hours, Moon, peak altitude, framing — hover for the
+  breakdown), and a new **Sort** line: ★ **Best tonight**, Altitude or
+  Transit.
+- **Drag to schedule.** Drag a target from the search list into a free gap on
+  a rig's lane; it's sized to fit and added on that lane's rig. Drop below
+  the lanes to start a lane for the active rig — an unsaved rig gets a
+  **TRIAL** lane with **☆ Save as rig**. **Gap picks** suggest the best
+  targets for each free gap, one click to add.
+- **✕ on a block** removes it from tonight; it stays pinned in the search
+  list with ＋ so you can drag it back.
+- **The reducer makes a separate lane.** The same scope and camera at two
+  reducers are two lanes; lanes show the saved rig's name.
+- **Cloud forecast** on the Night Strip: a CLOUD row with the night's
+  hour-by-hour cloud cover and the clearest dark stretch.
+- **Moon-free hours** for the selected target in the Inspector.
+- **Bortle per site**, and a site switcher on the header's site name.
+- **crash.log** now catches every error, including ones in background jobs,
+  and a toast tells you when one's been saved.
+- **Fixes:** changing the date or site now redraws the Night Strip for that
+  night; the sky band's labels no longer print over each other.
 
 ---
 
