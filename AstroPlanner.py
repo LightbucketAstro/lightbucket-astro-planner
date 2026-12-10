@@ -57,7 +57,7 @@ from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
 from PIL import Image, ImageTk
 
-__version__ = "2.4.0"
+__version__ = "2.5.0"
 
 # ── Update checking (GitHub Releases) ──────────────────────────────────────
 # The app is distributed solely through GitHub Releases, so the public,
@@ -288,6 +288,38 @@ def _planning_local_noon():
     return real_now
 
 
+# The active site, kept up to date by the app (_get_saved_location), so the
+# live-mode night can roll over at that site's sunrise.
+_NIGHT_SITE = None   # (lat, lon) | None
+
+
+def _live_night_date():
+    """The date "tonight" started on, with no planning date picked: after
+    noon, or once the sun is up in the morning, it's today's (coming) night;
+    before sunrise it's still the night that began yesterday. Without a site
+    the old noon rule applies."""
+    now = datetime.now()
+    if now.hour >= 12:
+        return now.date()
+    yesterday = now.date() - timedelta(days=1)
+    if _NIGHT_SITE is None:
+        return yesterday
+    try:
+        utc = datetime.now(timezone.utc)
+        jd = utc.timestamp() / 86400.0 + 2440587.5
+        sun_up = _sun_alt(jd, _NIGHT_SITE[0], _NIGHT_SITE[1]) > -0.833
+    except (TypeError, ValueError, OverflowError):
+        return yesterday
+    return now.date() if sun_up else yesterday
+
+
+def _night_local_noon():
+    """Naive local noon on the date the active night starts: the planning
+    date, or the live night (see _live_night_date)."""
+    d = _PLANNING_DATE if _PLANNING_DATE is not None else _live_night_date()
+    return datetime(d.year, d.month, d.day, 12, 0, 0)
+
+
 def _utc_offset_hours():
     """Return the local-time UTC offset in fractional hours (e.g. −5.0 for EST)
     in effect on the active planning date (or now, in live mode).
@@ -296,7 +328,7 @@ def _utc_offset_hours():
     when the planned night falls on the other side of a DST change.  Used
     by every function that converts a JD timestamp into a local HH:MM string.
     """
-    ref = _planning_local_noon()
+    ref = _night_local_noon()
     try:
         off = ref.astimezone().utcoffset()
         if off is not None:
@@ -316,9 +348,12 @@ def _jd_local_noon():
     This helper consolidates the 'back up from _jd_now() to noon' arithmetic
     that was previously duplicated in five places.
     """
-    plan = _planning_local_noon()
-    elapsed_h = (plan.hour - 12) + plan.minute / 60.0 + plan.second / 3600.0
-    return _jd_now() - (elapsed_h % 24.0) / 24.0
+    ref = _local_naive_to_utc_naive(_night_local_noon())
+    a   = (14 - ref.month) // 12
+    y   = ref.year + 4800 - a
+    m   = ref.month + 12 * a - 3
+    jdn = ref.day + (153*m+2)//5 + 365*y + y//4 - y//100 + y//400 - 32045
+    return jdn + (ref.hour - 12) / 24 + ref.minute / 1440 + ref.second / 86400
 
 
 # --- TOOLTIP HELPER ---
@@ -1057,7 +1092,8 @@ NGC_TYPE_CATEGORIES = {
 REDUCTION_CHOICES = ["0.63×", "0.67×", "0.70×", "0.75×", "0.80×",
                      "1.0×", "1.5×", "2.0×", "2.5×", "3.0×"]
 
-OBJECT_TYPE_FILTERS = ["All Types", "Galaxy", "Nebula", "Planetary Nebula", "Open Cluster", "Globular Cluster"]
+OBJECT_TYPE_FILTERS = ["All Types", "Galaxy", "Nebula", "Planetary Nebula", "Open Cluster", "Globular Cluster",
+                       "Comet", "Asteroid"]
 
 # Hard cap on how many target cards the Plan tab's browsing grid ever builds
 # in one pass. Each card does real per-target work (altitude sparkline,
@@ -1268,21 +1304,34 @@ def _ra_dec_to_altaz(ra_deg, dec_deg, lat_deg, lon_deg, jd=None):
     return alt
 
 
-def _calc_moon_phase():
+# The moment "tonight's Moon" is quoted for: the middle of the planning
+# night's darkness at the active site. Set by the app (refresh_moon_header);
+# None falls back to _jd_now().
+_MOON_REF_JD = None
+
+
+def _moon_ref_jd():
+    return _MOON_REF_JD if _MOON_REF_JD is not None else _jd_now()
+
+
+def _calc_moon_phase(jd=None):
     """
-    Return (phase_name, illumination_pct, emoji, age_days, days_to_new, days_to_full) for today.
-    Uses a simple synodic period calculation from a known New Moon epoch.
+    Return (phase_name, illumination_pct, emoji, age_days, days_to_new, days_to_full)
+    at ``jd`` (default: tonight's reference moment, see _moon_ref_jd).
+    Age and phase name use the mean lunation from a known New Moon epoch;
+    the % lit comes from the real Sun–Moon geometry (_moon_illum_at).
     """
     # Known New Moon: 2000-01-06 18:14 UTC  (JD 2451550.259)
     NEW_MOON_EPOCH_JD = 2451550.259
     SYNODIC_PERIOD    = 29.53058867
 
-    jd    = _jd_now()
+    if jd is None:
+        jd = _moon_ref_jd()
     age   = (jd - NEW_MOON_EPOCH_JD) % SYNODIC_PERIOD   # days since last new moon
     frac  = age / SYNODIC_PERIOD                          # 0.0 – 1.0 through cycle
 
     # Illumination: fraction of disc lit
-    illum = (1 - math.cos(2 * math.pi * frac)) / 2
+    illum = _moon_illum_at(jd)
     illum_pct = round(illum * 100)
 
     # Phase name + emoji — mapped from the fraction through the synodic cycle.
@@ -1816,10 +1865,14 @@ def _alt_rise_tonight(ra_deg, dec_deg, lat_deg, lon_deg, min_alt, dark_range):
 
 
 def _moon_illum_at(jd):
-    """Moon illuminated fraction (0–1) at ``jd`` — same synodic model as
-    _calc_moon_phase, but for any moment (the scored night, not now)."""
-    frac = ((jd - 2451550.259) % 29.53058867) / 29.53058867
-    return (1 - math.cos(2 * math.pi * frac)) / 2
+    """Moon illuminated fraction (0–1) at ``jd`` from the Sun–Moon
+    elongation ψ: the phase angle is ≈ 180° − ψ (the Moon is ~400× closer
+    than the Sun), so lit = (1 − cos ψ) / 2. Good to ~0.5%."""
+    m_ra, m_dec = map(math.radians, _calc_moon_position(jd))
+    s_ra, s_dec = map(math.radians, _sun_ra_dec(jd))
+    cos_psi = (math.sin(m_dec) * math.sin(s_dec)
+               + math.cos(m_dec) * math.cos(s_dec) * math.cos(m_ra - s_ra))
+    return (1 - max(-1.0, min(1.0, cos_psi))) / 2
 
 
 def _night_moon(lat_deg, lon_deg, steps):
@@ -1938,6 +1991,461 @@ def _dark_jd_range(lat_deg, lon_deg):
     return jd_dusk, jd_dawn, _jd_local_noon()
 
 
+# ═══════════════════════════════════════════════════════════════════════════
+#  Solar-system ephemeris (2.5) — pure Python, no downloads for planets.
+#
+#  Positions are astrometric J2000 RA/Dec (light-time corrected, no
+#  aberration or nutation), the same frame as the deep-sky catalog and the
+#  coordinates NINA is given. Accuracy is about 1′ for comets, asteroids and
+#  the inner planets; Jupiter and Saturn can be ~10′ off (Standish's
+#  1800–2050 mean elements), which is fine for planets that are shown as
+#  information only.
+# ═══════════════════════════════════════════════════════════════════════════
+
+_SS_EPS0 = math.radians(23.4392911)          # J2000 obliquity
+_SS_K = 0.01720209895                         # Gaussian gravitational constant
+_SS_C_AU_PER_DAY = 173.1446327                # speed of light, AU/day
+_SS_AU_KM = 149597870.7
+
+# Standish, "Keplerian Elements for Approximate Positions of the Major
+# Planets", Table 1 (1800–2050): a, e, I, L, long.peri, node and their rates
+# per Julian century from J2000.
+_SS_PLANET_ELEMENTS = {
+    "Mercury": ((0.38709927, 0.00000037), (0.20563593, 0.00001906), (7.00497902, -0.00594749),
+                (252.25032350, 149472.67411175), (77.45779628, 0.16047689), (48.33076593, -0.12534081)),
+    "Venus":   ((0.72333566, 0.00000390), (0.00677672, -0.00004107), (3.39467605, -0.00078890),
+                (181.97909950, 58517.81538729), (131.60246718, 0.00268329), (76.67984255, -0.27769418)),
+    "EMB":     ((1.00000261, 0.00000562), (0.01671123, -0.00004392), (-0.00001531, -0.01294668),
+                (100.46457166, 35999.37244981), (102.93768193, 0.32327364), (0.0, 0.0)),
+    "Mars":    ((1.52371034, 0.00001847), (0.09339410, 0.00007882), (1.84969142, -0.00813131),
+                (-4.55343205, 19140.30268499), (-23.94362959, 0.44441088), (49.55953891, -0.29257343)),
+    "Jupiter": ((5.20288700, -0.00011607), (0.04838624, -0.00013253), (1.30439695, -0.00183714),
+                (34.39644051, 3034.74612775), (14.72847983, 0.21252668), (100.47390909, 0.20469106)),
+    "Saturn":  ((9.53667594, -0.00125060), (0.05386179, -0.00050991), (2.48599187, 0.00193609),
+                (49.95424423, 1222.49362201), (92.59887831, -0.41897216), (113.66242448, -0.28867794)),
+    "Uranus":  ((19.18916464, -0.00196176), (0.04725744, -0.00004397), (0.77263783, -0.00242939),
+                (313.23810451, 428.48202785), (170.95427630, 0.40805281), (74.01692503, 0.04240589)),
+    "Neptune": ((30.06992276, 0.00026291), (0.00859048, 0.00005105), (1.77004347, 0.00035372),
+                (-55.12002969, 218.45945325), (44.96476227, -0.32241464), (131.78422574, -0.00508664)),
+}
+# Equatorial diameter at 1 AU (arcsec) and visual magnitude V(1,0) + phase terms.
+_SS_PLANET_DIAM = {"Mercury": 6.74, "Venus": 16.92, "Mars": 9.36, "Jupiter": 196.94,
+                   "Saturn": 165.6, "Uranus": 70.48, "Neptune": 68.30}
+SS_PLANETS = ("Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune")
+
+
+def _ss_planet_mag(name, r, d, i):
+    """Approximate visual magnitude (Mallama-style fits; Saturn without rings)."""
+    m = 5 * math.log10(r * d)
+    if name == "Mercury":
+        return -0.42 + m + 0.0380 * i - 0.000273 * i * i + 0.000002 * i ** 3
+    if name == "Venus":
+        return -4.40 + m + 0.0009 * i + 0.000239 * i * i - 0.00000065 * i ** 3
+    if name == "Mars":
+        return -1.52 + m + 0.016 * i
+    if name == "Jupiter":
+        return -9.40 + m + 0.005 * i
+    if name == "Saturn":
+        return -8.88 + m + 0.044 * i
+    if name == "Uranus":
+        return -7.19 + m
+    return -6.87 + m
+
+
+def _ss_ecl_to_vec(r, nu, node, peri, inc):
+    """Heliocentric ecliptic J2000 xyz from radius, true anomaly and angles (radians)."""
+    u = peri + nu
+    cn, sn, ci, si = math.cos(node), math.sin(node), math.cos(inc), math.sin(inc)
+    cu, su = math.cos(u), math.sin(u)
+    return (r * (cn * cu - sn * su * ci), r * (sn * cu + cn * su * ci), r * (su * si))
+
+
+def _ss_planet_xyz(name, jd):
+    """Heliocentric ecliptic J2000 position (AU) of a planet or the Earth-Moon barycenter."""
+    T = (jd - 2451545.0) / 36525.0
+    (a0, a1), (e0, e1), (i0, i1), (L0, L1), (w0, w1), (n0, n1) = _SS_PLANET_ELEMENTS[name]
+    a, e = a0 + a1 * T, e0 + e1 * T
+    inc, L = math.radians(i0 + i1 * T), L0 + L1 * T
+    lp, node = w0 + w1 * T, n0 + n1 * T
+    M = math.radians((L - lp + 180) % 360 - 180)
+    E = M + e * math.sin(M)
+    for _ in range(12):
+        dE = (E - e * math.sin(E) - M) / (1 - e * math.cos(E))
+        E -= dE
+        if abs(dE) < 1e-12:
+            break
+    nu = 2 * math.atan2(math.sqrt(1 + e) * math.sin(E / 2), math.sqrt(1 - e) * math.cos(E / 2))
+    r = a * (1 - e * math.cos(E))
+    return _ss_ecl_to_vec(r, nu, math.radians(node), math.radians(lp - node), inc)
+
+
+def _ss_earth_xyz(jd):
+    return _ss_planet_xyz("EMB", jd)
+
+
+def _ss_orbit_xyz(el, jd):
+    """Heliocentric ecliptic J2000 xyz (AU) for two-body elements
+    {q, e, i, node, peri (degrees), tp (JD of perihelion)}: ellipse, parabola or hyperbola."""
+    q, e = el["q"], el["e"]
+    dt = jd - el["tp"]
+    if abs(e - 1.0) < 1e-6:                               # parabola: Barker's equation
+        W = 3 * _SS_K / math.sqrt(2 * q ** 3) * dt / 2
+        Y = math.copysign(abs(W + math.sqrt(W * W + 1)) ** (1 / 3), W + math.sqrt(W * W + 1))
+        s = Y - 1 / Y
+        nu = 2 * math.atan(s)
+        r = q * (1 + s * s)
+    elif e < 1.0:
+        a = q / (1 - e)
+        M = _SS_K * dt / a ** 1.5
+        M = (M + math.pi) % (2 * math.pi) - math.pi
+        E = M + e * math.sin(M) if e < 0.8 else math.copysign(math.pi, M)
+        for _ in range(60):
+            dE = (E - e * math.sin(E) - M) / (1 - e * math.cos(E))
+            E -= dE
+            if abs(dE) < 1e-13:
+                break
+        nu = 2 * math.atan2(math.sqrt(1 + e) * math.sin(E / 2), math.sqrt(1 - e) * math.cos(E / 2))
+        r = a * (1 - e * math.cos(E))
+    else:                                                  # hyperbola
+        a = q / (e - 1)
+        M = _SS_K * dt / a ** 1.5
+        H = math.asinh(M / e)
+        for _ in range(80):
+            dH = (e * math.sinh(H) - H - M) / (e * math.cosh(H) - 1)
+            H -= dH
+            if abs(dH) < 1e-13:
+                break
+        nu = 2 * math.atan(math.sqrt((e + 1) / (e - 1)) * math.tanh(H / 2))
+        r = a * (e * math.cosh(H) - 1)
+    return _ss_ecl_to_vec(r, nu, math.radians(el["node"]), math.radians(el["peri"]), math.radians(el["i"]))
+
+
+def _ss_vec_radec(x, y, z):
+    """Ecliptic J2000 vector → (ra_deg, dec_deg, distance)."""
+    ce, se = math.cos(_SS_EPS0), math.sin(_SS_EPS0)
+    xe, ye, ze = x, y * ce - z * se, y * se + z * ce
+    d = math.sqrt(xe * xe + ye * ye + ze * ze)
+    return math.degrees(math.atan2(ye, xe)) % 360, math.degrees(math.asin(ze / d)), d
+
+
+def _ss_observe(helio_fn, jd):
+    """Astrometric geocentric view of a body whose heliocentric position is helio_fn(jd).
+    Returns dict(ra, dec, delta, r, phase_deg, elong_deg)."""
+    ex, ey, ez = _ss_earth_xyz(jd)
+    t = jd
+    for _ in range(3):                                     # light time
+        x, y, z = helio_fn(t)
+        gx, gy, gz = x - ex, y - ey, z - ez
+        delta = math.sqrt(gx * gx + gy * gy + gz * gz)
+        t = jd - delta / _SS_C_AU_PER_DAY
+    r = math.sqrt(x * x + y * y + z * z)
+    R = math.sqrt(ex * ex + ey * ey + ez * ez)
+    ra, dec, _ = _ss_vec_radec(gx, gy, gz)
+    cosi = (r * r + delta * delta - R * R) / (2 * r * delta)
+    cose = (R * R + delta * delta - r * r) / (2 * R * delta)
+    return {"ra": ra, "dec": dec, "delta": delta, "r": r,
+            "phase_deg": math.degrees(math.acos(max(-1, min(1, cosi)))),
+            "elong_deg": math.degrees(math.acos(max(-1, min(1, cose))))}
+
+
+def ss_planet(name, jd):
+    """Planet at jd: ra, dec, delta, r, mag, diam_arcsec, illum (0–1), elong_deg."""
+    o = _ss_observe(lambda t: _ss_planet_xyz(name, t), jd)
+    i = o["phase_deg"]
+    o["mag"] = _ss_planet_mag(name, o["r"], o["delta"], i)
+    o["diam_arcsec"] = _SS_PLANET_DIAM[name] / o["delta"]
+    o["illum"] = (1 + math.cos(math.radians(i))) / 2
+    return o
+
+
+def ss_small_body(el, jd):
+    """Comet or asteroid at jd: ra, dec, delta, r, mag (+ coma estimate for comets)."""
+    o = _ss_observe(lambda t: _ss_orbit_xyz(el, t), jd)
+    r, d = o["r"], o["delta"]
+    if el.get("kind") == "comet":
+        # MPC total magnitude: m = H + 5 log Δ + 2.5 G log r  (G ≈ n, typically 4)
+        o["mag"] = el.get("H", 10.0) + 5 * math.log10(d) + 2.5 * el.get("G", 4.0) * math.log10(r)
+        # No catalog gives coma size: estimate from a 100,000 km coma.
+        o["coma_arcmin"] = math.degrees(1.0e5 / (d * _SS_AU_KM)) * 60
+    else:
+        a = math.radians(o["phase_deg"])
+        G = el.get("G", 0.15)
+        t = math.tan(a / 2)
+        phi1, phi2 = math.exp(-3.33 * t ** 0.63), math.exp(-1.87 * t ** 1.22)
+        o["mag"] = el.get("H", 10.0) + 5 * math.log10(r * d) - 2.5 * math.log10(max(1e-9, (1 - G) * phi1 + G * phi2))
+    return o
+
+
+def _ss_pa(ra1, dec1, ra2, dec2):
+    """Position angle (deg, N through E) of point 2 seen from point 1."""
+    ra1, dec1, ra2, dec2 = map(math.radians, (ra1, dec1, ra2, dec2))
+    y = math.sin(ra2 - ra1) * math.cos(dec2)
+    x = math.cos(dec1) * math.sin(dec2) - math.sin(dec1) * math.cos(dec2) * math.cos(ra2 - ra1)
+    return math.degrees(math.atan2(y, x)) % 360
+
+
+def _ss_sep_arcsec(ra1, dec1, ra2, dec2):
+    ra1, dec1, ra2, dec2 = map(math.radians, (ra1, dec1, ra2, dec2))
+    c = math.sin(dec1) * math.sin(dec2) + math.cos(dec1) * math.cos(dec2) * math.cos(ra2 - ra1)
+    return math.degrees(math.acos(max(-1.0, min(1.0, c)))) * 3600
+
+
+def ss_motion(el, jd, half_window_min=30.0):
+    """Sky motion at jd: (arcsec_per_min, pa_deg) from positions ±half_window."""
+    h = half_window_min / 1440.0
+    a, b = ss_small_body(el, jd - h), ss_small_body(el, jd + h)
+    return (_ss_sep_arcsec(a["ra"], a["dec"], b["ra"], b["dec"]) / (2 * half_window_min),
+            _ss_pa(a["ra"], a["dec"], b["ra"], b["dec"]))
+
+
+def ss_tail_pa(el, jd):
+    """Position angle of the anti-solar direction at the comet (where the tail points)."""
+    o = ss_small_body(el, jd)
+    ex, ey, ez = _ss_earth_xyz(jd)
+    sra, sdec, _ = _ss_vec_radec(-ex, -ey, -ez)            # the Sun seen from Earth
+    return (_ss_pa(o["ra"], o["dec"], sra, sdec) + 180) % 360
+
+
+# ── orbit-data parsers ─────────────────────────────────────────────────────
+
+def _ss_cal_to_jd(y, m, d):
+    """Calendar date (d may be fractional, TT≈UT here) → JD."""
+    if m <= 2:
+        y, m = y - 1, m + 12
+    A = y // 100
+    B = 2 - A + A // 4
+    return int(365.25 * (y + 4716)) + int(30.6001 * (m + 1)) + d + B - 1524.5
+
+
+def ss_parse_mpc_comets(text):
+    """Parse the MPC CometEls.txt export (fixed columns). Bad lines are skipped."""
+    out = []
+    for ln in text.splitlines():
+        if len(ln) < 102:
+            continue
+        try:
+            el = {"kind": "comet",
+                  "tp": _ss_cal_to_jd(int(ln[14:18]), int(ln[19:21]), float(ln[22:29])),
+                  "q": float(ln[30:39]), "e": float(ln[41:49]),
+                  "peri": float(ln[51:59]), "node": float(ln[61:69]), "i": float(ln[71:79])}
+            ep = ln[81:89].strip()
+            el["epoch"] = _ss_cal_to_jd(int(ep[:4]), int(ep[4:6]), int(ep[6:8])) if len(ep) == 8 else None
+            el["H"] = float(ln[91:95]) if ln[91:95].strip() else 10.0
+            el["G"] = float(ln[96:100]) if ln[96:100].strip() else 4.0
+            el["name"] = ln[102:161].strip()
+        except ValueError:
+            continue
+        if el["name"] and el["q"] > 0:
+            out.append(el)
+    return out
+
+
+def ss_parse_jpl_asteroids(payload):
+    """Parse a JPL SBDB query-API JSON payload requested with
+    fields=full_name,epoch,e,a,i,om,w,ma,H,G."""
+    f = payload.get("fields", [])
+    out = []
+    for row in payload.get("data", []):
+        d = dict(zip(f, row))
+        try:
+            a, e = float(d["a"]), float(d["e"])
+            if e >= 1 or a <= 0:
+                continue
+            epoch = float(d["epoch"])
+            n = _SS_K / a ** 1.5                           # rad/day
+            ma = math.radians(float(d["ma"]))
+            out.append({"kind": "asteroid", "name": str(d["full_name"]).strip(),
+                        "q": a * (1 - e), "e": e, "i": float(d["i"]),
+                        "node": float(d["om"]), "peri": float(d["w"]),
+                        "tp": epoch - ma / n, "epoch": epoch,
+                        "H": float(d["H"]) if d.get("H") not in (None, "") else 10.0,
+                        "G": float(d["G"]) if d.get("G") not in (None, "") else 0.15})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+# ── Orbit data for comets and asteroids (2.5) ─────────────────────────────
+SS_COMETS_URL = "https://www.minorplanetcenter.net/iau/MPCORB/CometEls.txt"
+SS_ASTEROIDS_URL = ("https://ssd-api.jpl.nasa.gov/sbdb_query.api?"
+                    "fields=full_name,epoch,e,a,i,om,w,ma,H,G&sb-kind=a&sb-ns=n"
+                    "&sort=H&limit=500&sb-cdata=" + urllib.parse.quote('{"AND":["H|LT|9"]}'))
+SS_LIST_MAG = {"comet": 13.0, "asteroid": 9.5}   # brightest enough to list tonight
+SS_REFRESH_DAYS = 7        # quiet background refresh past this age (when online)
+SS_STALE_DAYS = 60         # past this the age readout turns amber
+SS_SOURCES = {             # key: (file name, url, parser, label)
+    "comets": ("comets.txt", SS_COMETS_URL,
+               lambda raw: ss_parse_mpc_comets(raw.decode("utf-8", "replace")),
+               "Comets · Minor Planet Center"),
+    "asteroids": ("asteroids.json", SS_ASTEROIDS_URL,
+                  lambda raw: ss_parse_jpl_asteroids(json.loads(raw.decode("utf-8"))),
+                  "Bright asteroids · JPL"),
+}
+
+
+def _ss_read_meta(folder):
+    try:
+        return json.loads((Path(folder) / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def ss_fetch_source(key, folder, timeout=40):
+    """Download one source into ``folder`` and return how many bodies it holds.
+    The file is only replaced when the download parses into at least one body,
+    so an error page or a cut-off transfer never wipes good data."""
+    fname, url, parse, _ = SS_SOURCES[key]
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "LightbucketAstroPlanner/" + __version__})
+    with _urlopen(req, timeout, insecure_fallback=True) as resp:
+        raw = resp.read()
+    bodies = parse(raw)
+    if not bodies:
+        raise ValueError(f"{key}: download held no orbits")
+    tmp = folder / (fname + ".part")
+    tmp.write_bytes(raw)
+    os.replace(tmp, folder / fname)
+    meta = _ss_read_meta(folder)
+    meta[key] = {"ts": time.time(), "n": len(bodies)}
+    (folder / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    return len(bodies)
+
+
+def ss_fetch_orbits(folder):
+    """Fetch every source; returns {key: count or error text}. Used by the app's
+    refresh and by ``--fetch-orbits DIR`` to build the bundled snapshot."""
+    out = {}
+    for key in SS_SOURCES:
+        try:
+            out[key] = ss_fetch_source(key, folder)
+        except Exception as exc:          # noqa: BLE001 — offline, HTTP, bad data
+            out[key] = f"{type(exc).__name__}: {exc}"
+    return out
+
+
+def ss_point_score(score, parts, inp):
+    """An asteroid is a point of light: framing gets a flat half mark
+    instead of being left out (which would hand it a free 100)."""
+    if not inp or inp["dark_h"] <= 0:
+        return score, parts
+    parts = dict(parts, fit=0.5)
+    w = TONIGHT_WEIGHTS
+    return int(round(100.0 * sum(parts[k] * w[k] for k in w) / sum(w.values()))), parts
+
+
+def _ss_asteroid_name(full):
+    """JPL full_name "     4 Vesta (A807 FA)" → "(4) Vesta"."""
+    m = re.match(r"^\s*(\d+)\s+(.*?)\s*(\(.*\))?\s*$", full or "")
+    if not m:
+        return (full or "").strip()
+    rest = m.group(2).strip()
+    return f"({m.group(1)}) {rest}" if rest else f"({m.group(1)}) {(m.group(3) or '').strip('()')}"
+
+
+SS_PLANET_COLORS = {"Moon": "#e8e6dc", "Mercury": "#b8b0a8", "Venus": "#f3e9c6", "Mars": "#e07a50",
+                    "Jupiter": "#e8c48a", "Saturn": "#e6d49a", "Uranus": "#9fd8e0", "Neptune": "#7f9ff0"}
+
+
+def ss_night_body(name, lat, lon, jd0, jd1, step_min=10.0):
+    """One planet's (or the Moon's) night between jd0 and jd1: above-horizon
+    times, peak, and its look at the middle. Returns a dict."""
+    n = max(2, int((jd1 - jd0) * 1440 / step_min) + 1)
+    jds = [jd0 + (jd1 - jd0) * k / (n - 1) for k in range(n)]
+    jm = (jd0 + jd1) / 2
+    if name == "Moon":
+        ra_m, dec_m = _calc_moon_position(jm)
+        info = {"ra": ra_m, "dec": dec_m, "illum": _moon_illum_at(jm), "diam_arcsec": 1865.0,
+                "mag": None, "delta": None}
+        pos = lambda jd: _calc_moon_position(jd)        # already of date
+        h0 = 0.125                                      # parallax − refraction − semidiameter
+    else:
+        info = ss_planet(name, jm)
+        ra_d, dec_d = _ss_precess_to_date(info["ra"], info["dec"], jm)
+        pos = lambda jd: (ra_d, dec_d)
+        h0 = -0.567                                     # refraction at the horizon
+    alt_of = lambda jd: _ra_dec_to_altaz(*pos(jd), lat, lon, jd) - h0
+    alts = [alt_of(jd) for jd in jds]
+    up = [a > 0 for a in alts]
+
+    def cross(i):
+        """Bisect the horizon crossing between samples i-1 and i (to ~5 s)."""
+        a, b, ua = jds[i - 1], jds[i], up[i - 1]
+        for _ in range(12):
+            m = (a + b) / 2
+            if (alt_of(m) > 0) == ua:
+                a = m
+            else:
+                b = m
+        return (a + b) / 2
+
+    rises = [cross(i) for i in range(1, n) if up[i] and not up[i - 1]]
+    sets = [cross(i) for i in range(1, n) if up[i - 1] and not up[i]]
+    k = max(range(n), key=alts.__getitem__)
+    peak_jd, peak_alt = jds[k], alts[k]
+    if 0 < k < n - 1:                                   # parabola through the top 3 samples
+        y0, y1, y2 = alts[k - 1], alts[k], alts[k + 1]
+        den = y0 - 2 * y1 + y2
+        if den < 0:
+            f = 0.5 * (y0 - y2) / den
+            peak_jd = jds[k] + f * (jds[1] - jds[0])
+            peak_alt = y1 - 0.25 * (y0 - y2) * f
+    sra, _sdec = _sun_ra_dec(jm)
+    info.update({"name": name, "up_any": any(up), "up_start": up[0], "up_end": up[-1],
+                 "rise_jd": rises[0] if rises else None,
+                 "set_jd": sets[0] if sets else None,
+                 "first_jd": jds[0] if up[0] else (rises[0] if rises else None),
+                 "last_jd": jds[-1] if up[-1] else (sets[-1] if sets else None),
+                 "peak_alt": peak_alt + h0, "peak_jd": peak_jd,
+                 "evening": ((info["ra"] - sra) % 360) < 180})
+    return info
+
+
+def _ss_precess_to_date(ra, dec, jd):
+    """J2000 RA/Dec (deg) → mean equator of date (first-order; < 1″ over decades)."""
+    t = (jd - 2451545.0) / 365.25                       # years
+    r, d = math.radians(ra), math.radians(dec)
+    m, n = 3.07496 * 15 / 3600, 1.33621 * 15 / 3600    # deg / yr
+    ra2 = ra + (m + n * math.sin(r) * math.tan(d)) * t
+    dec2 = dec + n * math.cos(r) * t
+    return ra2 % 360, dec2
+
+
+def _ss_precess_from_date(ra, dec, jd):
+    """Mean equator of date → J2000 (inverse of _ss_precess_to_date)."""
+    t = -(jd - 2451545.0) / 365.25
+    r, d = math.radians(ra), math.radians(dec)
+    m, n = 3.07496 * 15 / 3600, 1.33621 * 15 / 3600
+    return (ra + (m + n * math.sin(r) * math.tan(d)) * t) % 360, dec + n * math.cos(r) * t
+
+
+def ss_load_orbits(user_dir, bundled_dir):
+    """Orbits per source from the user's download, else the bundled snapshot.
+    Returns {key: {"bodies": [...], "ts": epoch_s | None, "origin": "downloaded" |
+    "built-in" | None}}."""
+    res = {}
+    for key, (fname, _url, parse, _label) in SS_SOURCES.items():
+        res[key] = {"bodies": [], "ts": None, "origin": None}
+        for folder, origin in ((user_dir, "downloaded"), (bundled_dir, "built-in")):
+            if folder is None:
+                continue
+            p = Path(folder) / fname
+            try:
+                bodies = parse(p.read_bytes())
+            except (OSError, ValueError, AttributeError):
+                continue
+            if bodies:
+                ts = _ss_read_meta(folder).get(key, {}).get("ts")
+                if ts is None:
+                    try:
+                        ts = p.stat().st_mtime
+                    except OSError:
+                        ts = None
+                res[key] = {"bodies": bodies, "ts": ts, "origin": origin}
+                break
+    return res
+
+
 def _calc_moon_position(jd):
     """
     Return approximate (ra_deg, dec_deg) for the Moon.
@@ -1996,11 +2504,15 @@ def _calc_moon_riseset(lat_deg, lon_deg):
 
     rise_jd = set_jd = None
     prev_alt = None
+    # Rise/set = the upper limb on the horizon: geocentric altitude of the
+    # center +0.125° (horizontal parallax 0.95° − refraction 0.57° −
+    # semidiameter 0.26°).
+    H0 = 0.125
 
     for i in range(n_steps + 1):
         jd      = jd_noon + i * step_jd
         ra, dec = _calc_moon_position(jd)
-        alt     = _ra_dec_to_altaz(ra, dec, lat_deg, lon_deg, jd)
+        alt     = _ra_dec_to_altaz(ra, dec, lat_deg, lon_deg, jd) - H0
 
         if prev_alt is not None:
             if prev_alt < 0 <= alt and rise_jd is None:
@@ -2011,13 +2523,8 @@ def _calc_moon_riseset(lat_deg, lon_deg):
                 set_jd = jd - (1.0 - frac) * step_jd
         prev_alt = alt
 
-    def _to_local(j):
-        h = ((j + 0.5) % 1.0) * 24.0 + utc_offset_h
-        h %= 24.0
-        return f"{int(h):02d}:{int((h % 1) * 60):02d}"
-
-    return (_to_local(rise_jd) if rise_jd else None,
-            _to_local(set_jd)  if set_jd  else None)
+    return (_jd_to_local_hhmm(rise_jd, utc_offset_h) if rise_jd else None,
+            _jd_to_local_hhmm(set_jd, utc_offset_h) if set_jd else None)
 
 
 def _calc_transit_time(ra_deg, lon_deg):
@@ -2180,7 +2687,7 @@ class AstroApp:
         # Forward-compatibility normalizer: older saved settings may lack
         # newer keys (e.g. 'Other' added later). Default any missing key
         # to True so the user sees everything until they explicitly filter.
-        for _cat in ("NGC", "IC", "Messier", "Caldwell", "Sharpless", "Other"):
+        for _cat in ("NGC", "IC", "Messier", "Caldwell", "Sharpless", "Other", "Comets", "Asteroids"):
             self.catalog_filter.setdefault(_cat, True)
         self._unified_filters_popup = None   # Plan tab's consolidated Filters popup (Option C)
 
@@ -2298,6 +2805,9 @@ class AstroApp:
         # first paint all finish well before this fires, so a slow or absent
         # network never delays the app becoming usable.
         self.root.after(2500, self._maybe_check_for_updates)
+        # Comet / asteroid orbits: load now (fast, local), refresh quietly later.
+        self._ss_load()
+        self.root.after(5000, self._ss_maybe_refresh)
 
         # macOS Cocoa Tk resets ttk styles when a modal dialog (messagebox)
         # returns focus to the main window.  Bind <FocusIn> on root so we
@@ -3478,23 +3988,23 @@ class AstroApp:
         Only triggers a refresh if the date actually changed — prevents the FocusOut
         binding from running a full analyze_framing on every tab switch."""
         global _PLANNING_DATE
-        old_effective = _PLANNING_DATE or datetime.now().date()
+        old_effective = _PLANNING_DATE or _live_night_date()
         raw = self._date_entry_var.get().strip()
         try:
             parsed = date.fromisoformat(raw)
             _PLANNING_DATE = parsed
             self._date_entry_var.set(parsed.strftime("%Y-%m-%d"))
         except ValueError:
-            active = _PLANNING_DATE or datetime.now().date()
+            active = _PLANNING_DATE or _live_night_date()
             self._date_entry_var.set(active.strftime("%Y-%m-%d"))
-        new_effective = _PLANNING_DATE or datetime.now().date()
+        new_effective = _PLANNING_DATE or _live_night_date()
         if new_effective != old_effective:
             self._on_planning_date_changed()
 
     def _shift_planning_date(self, delta_days):
         """Move the planning date forward or backward by delta_days."""
         global _PLANNING_DATE
-        base = _PLANNING_DATE or datetime.now().date()
+        base = _PLANNING_DATE or _live_night_date()
         _PLANNING_DATE = base + timedelta(days=delta_days)
         self._date_entry_var.set(_PLANNING_DATE.strftime("%Y-%m-%d"))
         self._on_planning_date_changed()
@@ -3503,7 +4013,7 @@ class AstroApp:
         """Reset to today (live mode)."""
         global _PLANNING_DATE
         _PLANNING_DATE = None
-        self._date_entry_var.set(datetime.now().strftime("%Y-%m-%d"))
+        self._date_entry_var.set(_live_night_date().strftime("%Y-%m-%d"))
         self._on_planning_date_changed()
 
     def _on_planning_date_changed(self):
@@ -3530,7 +4040,10 @@ class AstroApp:
     def refresh_twilight_header(self):
         """Recompute and display astronomical twilight times for tonight."""
         lat, lon = self._get_saved_location()
-        today_str = _planning_local_noon().strftime("%a %d %b %Y")
+        today_str = _night_local_noon().strftime("%a %d %b %Y")
+        if _PLANNING_DATE is None and hasattr(self, "_date_entry_var"):
+            # live mode: the date box shows the night in progress / coming
+            self._date_entry_var.set(_live_night_date().strftime("%Y-%m-%d"))
         self.twi_date_label.config(text=today_str)
         if getattr(self, "_hdr_site_lbl", None) is not None:
             site = (self.data.get("active_location") or "").strip()
@@ -3578,6 +4091,13 @@ class AstroApp:
 
     def refresh_moon_header(self):
         """Recompute and display current moon phase + rise/set in the header."""
+        global _MOON_REF_JD
+        _lat, _lon = self._get_saved_location()
+        _MOON_REF_JD = None
+        if _lat is not None and _lon is not None:
+            _dr = _dark_jd_range(_lat, _lon)
+            if _dr and _dr[0] is not None and _dr[1] is not None:
+                _MOON_REF_JD = (_dr[0] + _dr[1]) / 2.0     # middle of tonight's dark
         name, illum_pct, emoji, age_days, days_to_new, days_to_full = _calc_moon_phase()
         self.moon_emoji_label.config(text=emoji)
         self.moon_name_label.config(text=f"{name}  ({illum_pct}%)")
@@ -3996,6 +4516,15 @@ class AstroApp:
                 self._retheme_update_banner()
             except Exception:
                 pass
+            try:
+                self._ss_card_redraw()
+                self._ss_draw_chips()
+                self._ss_draw_scrub()
+                self._ss_style_follow()
+                if getattr(self, "_ss_frame", None) and self._frame_view_open():
+                    self._redraw_fov_overlay()         # comet track / chip colors
+            except Exception:
+                pass
 
         else:
             # ── DAY MODE — restore exactly to startup state ───────────────────
@@ -4102,6 +4631,15 @@ class AstroApp:
                 self._retheme_update_banner()
             except Exception:
                 pass
+            try:
+                self._ss_card_redraw()
+                self._ss_draw_chips()
+                self._ss_draw_scrub()
+                self._ss_style_follow()
+                if getattr(self, "_ss_frame", None) and self._frame_view_open():
+                    self._redraw_fov_overlay()         # comet track / chip colors
+            except Exception:
+                pass
 
     def _on_focus_in(self, event):
         """Re-apply night mode when the root window regains focus.
@@ -4123,6 +4661,55 @@ class AstroApp:
         self._night_reapply_id = None
         if self.night_mode:
             self._apply_night_mode()
+
+    _NUM_KEYSYMS = {**{str(d): str(d) for d in range(10)},
+                    **{f"KP_{d}": str(d) for d in range(10)},
+                    "period": ".", "KP_Decimal": ".", "comma": ".", "decimal": "."}
+
+    def _numeric_keys(self, field):
+        """Let a number field take digits even when the typed character is
+        lost (Windows after a native file dialog): insert it from the key."""
+        def _key(ev):
+            if ev.char and ev.char.isprintable():
+                return None                    # the normal path works
+            ch = self._NUM_KEYSYMS.get(ev.keysym)
+            if ch is None:
+                return None
+            try:
+                if field.selection_present():
+                    field.delete("sel.first", "sel.last")
+            except tk.TclError:
+                pass
+            field.insert("insert", ch)
+            return "break"
+        field._numeric_key = _key
+        field.bind("<KeyPress>", _key, add="+")
+
+    def _focus_popup(self, dlg, field=None):
+        """Make a modal pop-up take keyboard focus (Windows returns focus to
+        the main window after a native file dialog). Grabs once visible and
+        puts the cursor in ``field`` with its text selected."""
+        try:
+            dlg.update_idletasks()
+            dlg.deiconify()
+            dlg.lift()
+            dlg.wait_visibility()
+            dlg.grab_set()
+        except tk.TclError:
+            pass
+
+        def _focus():
+            try:
+                if not dlg.winfo_exists():
+                    return
+                dlg.focus_force()
+                if field is not None:
+                    field.focus_set()
+                    field.icursor("end")
+                    field.select_range(0, "end")
+            except tk.TclError:
+                pass
+        dlg.after(50, _focus)
 
     def _theme_popup(self, popup):
         """Apply the current day/night color theme to a Toplevel popup window.
@@ -4549,6 +5136,8 @@ class AstroApp:
         "Asterism":         ("AST",  "#94a3b8"),
         "Star":             ("STAR", "#94a3b8"),
         "Field":            ("FLD",  "#f2c14e"),   # custom sky point from the sky map
+        "Comet":            ("COMET", "#c4b5fd"),
+        "Asteroid":         ("ASTR", "#c4b5fd"),
     }
     _TYPE_CHIP_DEFAULT = ("OTH", "#667788")
 
@@ -4638,7 +5227,7 @@ class AstroApp:
 
         # ── Left cluster: tonight-score ring, name, common name, type chip
         if score is not None:
-            ring = self._draw_score_ring(body, P, score[0])
+            ring = self._draw_score_ring(body, P, score[0], moving=bool(t.get("ss_kind")))
             ring.pack(side="left", padx=(0, 8))
             ScoreTip(ring, lambda tt=t, sc=score: (
                 f"{tt['id']} · {sc[0]} on {self._insp_chip_rig_label() or 'no rig'}",
@@ -4648,7 +5237,15 @@ class AstroApp:
         tk.Label(name_wrap, text=t["id"], bg=P, fg=TX,
                  font=("Helvetica", 12, "bold")).pack(side="left")
         common = t.get("common", "").split(";")[0].strip()
-        if common:
+        if t.get("ss_kind"):
+            mv = tk.Label(name_wrap, text=f"  mag {t['v_mag']:.1f} · ↗ {t['ss_rate']:.1f}″/min",
+                          bg=P, fg="#c4b5fd", font=("Helvetica", 9))
+            mv.pack(side="left")
+            ToolTip(mv, f"{t['obj_type']} · moving {t['ss_rate']:.2f}″/min toward PA {t['ss_pa']:.0f}°\n"
+                        f"{t['ss_delta']:.2f} AU from Earth, {t['ss_r']:.2f} AU from the Sun"
+                        + (f"\ncoma ~{t['size_maj']:.0f}′ (estimate)" if t["ss_kind"] == "comet" else "")
+                        + "\nposition shown for the middle of the night")
+        elif common:
             if len(common) > 20:
                 common = common[:19] + "…"
             tk.Label(name_wrap, text="  " + common, bg=P, fg=BL,
@@ -4805,6 +5402,12 @@ class AstroApp:
         fit_btn.pack(side="left", padx=(6, 1))
         ToolTip(fit_btn, "Zoom so the whole frame is visible")
 
+        # ── Moving target (comet / asteroid): time scrubber + follow switch ──
+        self._ss_scrub = None
+        self._ss_frame = self._ss_frame_setup(t) if t.get("ss_kind") else None
+        if self._ss_frame:
+            self._ss_build_frame_controls(dlg)
+
         # "⤢ Load N° field" — floats on the preview's top-right corner and
         # only shows when the frame or the view runs past the image.
         widen_pill = tk.Label(fov_canvas, text="", font=("Helvetica", 9), padx=10, pady=3,
@@ -4836,6 +5439,8 @@ class AstroApp:
             self._zoom_label    = None
             self._fov_widen_pill = None
             self._fov_widen_wait.token += 1      # drop any wider-field fetch in flight
+            self._ss_frame = None
+            self._ss_scrub = None
 
         def _on_cancel():
             _restore_originals()
@@ -4849,6 +5454,11 @@ class AstroApp:
             # (a different-sized canvas) are restored.
             framed_ra, framed_dec = self._framed_center(t["ra_deg"], t["dec_deg"])
             rotation_angle = self._screen_to_sky_pa(getattr(self, "_fov_angle", 0.0) or 0.0)
+            ss_extra = None
+            f = getattr(self, "_ss_frame", None)
+            if f:
+                ss_extra = {"ss_follow": f["follow"],
+                            "ss_frame_jd": f["jd0"] + f["tau"] * (f["jd1"] - f["jd0"])}
             _restore_originals()
             dlg.destroy()
             try:
@@ -4860,7 +5470,7 @@ class AstroApp:
                 self.bortle_choice.get(), self.filter_mode.get(), reduction,
                 rotation_angle=rotation_angle,
                 framed_ra_deg=framed_ra, framed_dec_deg=framed_dec,
-                report_text="", allow_update_framing=True)
+                report_text="", allow_update_framing=True, extra=ss_extra)
             # _add_target_to_plan_direct's own async completion callback now
             # triggers the grid rescan itself, once the plan entry has
             # actually landed -- calling it again here, immediately, used
@@ -4976,6 +5586,11 @@ class AstroApp:
             return
         if not hasattr(self, "_grid_inner"):
             return   # tab not built yet
+        try:
+            self._ss_register_targets()
+            self._ss_draw_chips()
+        except Exception:          # noqa: BLE001 — never block the list
+            sys.stderr.write(traceback.format_exc())
         self._grid_scan_running = True
         self._grid_hint_var.set("Scanning catalog…")
 
@@ -5007,7 +5622,8 @@ class AstroApp:
         cache_key = (round(_jd_local_noon(), 5), round(lat, 6), round(lon, 6), min_alt,
                      obj_type, mag_limit, use_surf_br, seasonal_only, require_min_alt,
                      tuple(sorted(self.catalog_filter.items())),
-                     id(self.targets), len(self.targets), DARK_SUN_ALT)
+                     id(self.targets), len(self.targets), DARK_SUN_ALT,
+                     getattr(self, "_ss_reg_key", None))
         cached = getattr(self, "_grid_scan_cache", None)
 
         def _show(results, fallback_note):
@@ -5030,6 +5646,9 @@ class AstroApp:
                 else:
                     hint = (f"{fallback_note}{total} visible tonight · sorted by "
                             f"{self._grid_sort_desc()} · drag a row onto a rig lane to schedule it")
+            _age = self._ss_age_days() if hasattr(self, "_ss") else None
+            if _age is not None and _age > SS_STALE_DAYS:
+                hint += f"  ·  ☄ orbits {int(_age)} days old, refresh in Settings"
             self._grid_hint_var.set(hint)
 
         if not force and cached is not None and cached[0] == cache_key:
@@ -5156,9 +5775,12 @@ class AstroApp:
                 inputs[tid] = _tonight_inputs(t["ra_deg"], t["dec_deg"], lat, lon,
                                               self._min_alt(), dark_range)
             inp = inputs.get(tid)
-            fr = self._target_framing(t, fov[0], fov[1]) if fov and fov[0] > 0 else None
+            fr = (self._target_framing(t, fov[0], fov[1])
+                  if fov and fov[0] > 0 and t.get("ss_kind") != "asteroid" else None)
             score, parts = tonight_score(inp, fr["span_pct"] if fr else None,
                                          fr["fits"] if fr else True, nb)
+            if t.get("ss_kind") == "asteroid":
+                score, parts = ss_point_score(score, parts, inp)
             out[tid] = (score, parts, inp, fr)
         return out
 
@@ -5170,15 +5792,19 @@ class AstroApp:
         ring = "#4ade80" if score >= 80 else "#fbbf24" if score >= 55 else "#64748b"
         return ring, "#1c2b3d"
 
-    def _draw_score_ring(self, parent, bg, score):
-        """A 30 px ring: the arc's sweep is the score, the number inside."""
+    def _draw_score_ring(self, parent, bg, score, moving=False):
+        """A 30 px ring: the arc's sweep is the score, the number inside.
+        A moving target (comet / asteroid) gets a thin violet halo."""
         cv = tk.Canvas(parent, width=30, height=30, bg=bg, highlightthickness=0)
         ring, track = self._score_colors(score)
+        if moving:
+            cv.create_oval(1, 1, 29, 29, outline="#ff7a7a" if getattr(self, "night_mode", False)
+                           else "#c4b5fd", width=1)
         cv.create_oval(3, 3, 27, 27, outline=track, width=4)
         if score > 0:
             cv.create_arc(3, 3, 27, 27, start=90, extent=-min(359.9, score * 3.6),
                           style="arc", outline=ring, width=4)
-        cv.create_text(15, 15, text=str(score), font=("Helvetica", 9, "bold"),
+        cv.create_text(15, 15, text=str(score), font=("Helvetica", 7 if score >= 100 else 9, "bold"),
                        fill="#cc0000" if getattr(self, "night_mode", False) else "#e6edf5")
         return cv
 
@@ -5199,7 +5825,9 @@ class AstroApp:
                  ("Moon", parts["moon"], f"{free:.1f} h moon-free · {moon_txt}"),
                  ("Altitude", parts["alt"], f"peak {inp['peak']:.0f}° at "
                                             f"{_jd_to_local_hhmm(inp['peak_jd'])}")]
-        if parts["fit"] is None:
+        if t.get("ss_kind") == "asteroid":
+            lines.append(("Framing", parts["fit"], "a point of light — half marks"))
+        elif parts["fit"] is None:
             lines.append(("Framing", None, "no rig chosen — not scored"))
         elif fr and not fr["fits"]:
             lines.append(("Framing", 0.0, f"too big for this rig ({fr['span_pct']:.0f}%)"))
@@ -5447,7 +6075,10 @@ class AstroApp:
         self._grid_hint_var = tk.StringVar(value="")
         _hint_bg = DAY_TAB_BG              # the tab's own background, like the hint text
         hint_row = tk.Frame(parent, bg=_hint_bg)
-        hint_row.pack(fill="x", pady=(0, 6))
+        hint_row.pack(fill="x", pady=(0, 2))
+        # Planets + Moon tonight: small dots at the right end of the Sort line (2.5)
+        self._ss_chip_row = tk.Frame(hint_row, bg=_hint_bg)
+        self._ss_chip_row.pack(side="right")
         tk.Label(hint_row, text="Sort", bg=_hint_bg, fg="#778899",
                  font=("Helvetica", 9)).pack(side="left", padx=(0, 6))
         sort_wrap = tk.Frame(hint_row, bg="#1a2b3c", highlightthickness=1,
@@ -5465,8 +6096,10 @@ class AstroApp:
                 "Moon 25%, altitude 20%, framing 20%.\nHover a row's ring for the breakdown.")
         ToolTip(self._grid_sort_segs["transit"], "Earliest peak first")
         self._update_grid_sort_seg()
-        ttk.Label(hint_row, textvariable=self._grid_hint_var,
-                  font=("Helvetica", 9), foreground="#778899").pack(side="left", padx=(10, 0))
+        hint_line = tk.Frame(parent, bg=_hint_bg)
+        hint_line.pack(fill="x", pady=(0, 6))
+        ttk.Label(hint_line, textvariable=self._grid_hint_var,
+                  font=("Helvetica", 9), foreground="#778899").pack(side="left")
 
         grid_frame = ttk.Frame(parent)
         grid_frame.pack(fill="both", expand=True)
@@ -5623,7 +6256,10 @@ class AstroApp:
         self._bind_link_hover(all_lbl, normal=fg_dim, hover=fg_primary)
 
         counts = self._count_targets_by_catalog()
-        cat_order = ["NGC", "IC", "Messier", "Caldwell", "Sharpless", "Other"]
+        _ss_reg = getattr(self, "_ss_registered", {}) or {}
+        counts["Comets"] = sum(1 for v in _ss_reg.values() if v["ss_kind"] == "comet")
+        counts["Asteroids"] = sum(1 for v in _ss_reg.values() if v["ss_kind"] == "asteroid")
+        cat_order = ["NGC", "IC", "Messier", "Caldwell", "Sharpless", "Other", "Comets", "Asteroids"]
         self._catalog_filter_vars = {}
         for cat in cat_order:
             row = tk.Frame(popup, bg=bg_panel, cursor="hand2")
@@ -6469,6 +7105,9 @@ class AstroApp:
                                         "prog": _prog, "btn": _btn}
         self._update_skymap_catalog_ui()
 
+        # ── SOLAR SYSTEM (comet / asteroid orbits) ────────────────────────
+        self._build_ss_settings_card(outer)
+
         # ── UPDATES ───────────────────────────────────────────────────────
         upd_card = self._make_settings_card(outer, "UPDATES", "#5dcaa5")
         ttk.Label(upd_card,
@@ -6827,6 +7466,457 @@ class AstroApp:
     # ═══════════════════════════════════════════════════════════════════
     # SETTINGS PANEL HANDLERS
     # ═══════════════════════════════════════════════════════════════════
+
+    # ═══════════════════════════════════════════════════════════════════
+    # SOLAR SYSTEM: orbit data (comets, asteroids)
+    # ═══════════════════════════════════════════════════════════════════
+    def _ss_dir(self):
+        return self.data_path.parent / "solar_system"
+
+    def _ss_load(self):
+        """(Re)load orbits from the data folder, else the bundled snapshot."""
+        self._ss_version = getattr(self, "_ss_version", 0) + 1
+        try:
+            self._ss = ss_load_orbits(self._ss_dir(), _resource_path("solar_system"))
+        except Exception as exc:          # noqa: BLE001 — never block startup
+            sys.stderr.write(f"[orbits] load failed: {exc!r}\n")
+            self._ss = {k: {"bodies": [], "ts": None, "origin": None} for k in SS_SOURCES}
+        self._ss_card_redraw()
+
+    def _ss_bodies(self, key):
+        return (getattr(self, "_ss", None) or {}).get(key, {}).get("bodies", [])
+
+    def _ss_age_days(self):
+        """Age of the oldest source that has data (days), or None with no data."""
+        ts = [v["ts"] for v in (getattr(self, "_ss", None) or {}).values() if v.get("bodies") and v.get("ts")]
+        return (time.time() - min(ts)) / 86400.0 if ts else None
+
+    def _ss_setting(self, key, default):
+        return self.data.get("settings", {}).get(key, default)
+
+    def _ss_maybe_refresh(self, force=False):
+        """Refresh in the background when forced, missing, or older than a week."""
+        if getattr(self, "_ss_refreshing", False):
+            return
+        age = self._ss_age_days()
+        missing = any(not self._ss_bodies(k) for k in SS_SOURCES)
+        if not (force or missing or age is None or age > SS_REFRESH_DAYS):
+            return
+        self._ss_refreshing = True
+        self._ss_card_redraw()
+        threading.Thread(target=self._ss_refresh_worker, args=(force,),
+                         daemon=True, name="orbit-refresh").start()
+
+    def _ss_refresh_worker(self, manual):
+        res = ss_fetch_orbits(self._ss_dir())
+        for k, v in res.items():
+            if isinstance(v, str):
+                sys.stderr.write(f"[orbits] {k}: {v}\n")
+
+        def _land():
+            self._ss_refreshing = False
+            ok = {k: v for k, v in res.items() if isinstance(v, int)}
+            self._ss_last_try = (time.time(), None if len(ok) == len(res) else
+                                 ("offline" if not ok else "partly failed"))
+            if ok:
+                self._ss_load()
+            self._ss_card_redraw()
+            if ok:
+                self._ss_on_orbits_changed()
+            if manual:
+                if ok:
+                    parts = [f"{ok[k]} {k}" for k in ("comets", "asteroids") if k in ok]
+                    self._show_toast("☄ Orbits updated · " + " · ".join(parts), 2600)
+                else:
+                    self._show_toast("☄ Couldn't refresh orbits (offline?)", 2600)
+        try:
+            self.root.after(0, _land)
+        except Exception:                 # noqa: BLE001 — app closing
+            pass
+
+    def _ss_on_orbits_changed(self):
+        """New orbits: re-place tonight's comets / asteroids and re-list —
+        but never while a row is being dragged (it would vanish mid-drag)."""
+        if getattr(self, "_row_drag", None):
+            self.root.after(1500, self._ss_on_orbits_changed)
+            return
+        self._ss_reg_key = None
+        self._refresh_visible_grid()
+
+    def _ss_register_targets(self):
+        """Put tonight's listable comets and asteroids into self.targets as
+        ordinary targets, positioned at the middle of the planning night (so
+        scoring, search, framing and the plan treat them like any target).
+        Re-done only when the night, site or orbit data change."""
+        lat, lon = self._get_saved_location()
+        if lat is None or lon is None:
+            return
+        key = (round(_jd_local_noon(), 5), round(lat, 4), round(lon, 4),
+               getattr(self, "_ss_version", 0), id(self.targets))
+        if getattr(self, "_ss_reg_key", None) == key:
+            return
+        old = getattr(self, "_ss_registered", {}) or {}
+        for k in [k for k, v in self.targets.items() if v.get("ss_kind")]:
+            del self.targets[k]
+        if old:
+            gone = {t["id"].upper() for t in old.values()}
+            self.searchable_names = [n for n in self.searchable_names if n not in gone]
+        dr = _dark_jd_range(lat, lon)
+        jd = (dr[0] + dr[1]) / 2 if dr and dr[0] is not None else _jd_now() + 0.5
+        reg = {}
+        for kind, src in (("comet", "comets"), ("asteroid", "asteroids")):
+            for el in self._ss_bodies(src):
+                try:
+                    o = ss_small_body(el, jd)
+                    if o["mag"] > SS_LIST_MAG[kind]:
+                        continue
+                    rate, mpa = ss_motion(el, jd)
+                except (ValueError, ZeroDivisionError, OverflowError):
+                    continue
+                name = el["name"] if kind == "comet" else _ss_asteroid_name(el["name"])
+                size = round(o.get("coma_arcmin", 0.1), 1) if kind == "comet" else 0.1
+                reg[name] = {"id": name, "common": "", "ra_deg": o["ra"], "dec_deg": o["dec"],
+                             "obj_type": "Comet" if kind == "comet" else "Asteroid",
+                             "catalogs": {"Comets" if kind == "comet" else "Asteroids"},
+                             "v_mag": round(o["mag"], 1), "size_maj": max(size, 0.1),
+                             "size_min": max(size, 0.1), "size_src": "estimate",
+                             "ss_kind": kind, "ss_el": el, "ss_jd": jd, "ss_rate": rate,
+                             "ss_pa": mpa, "ss_delta": o["delta"], "ss_r": o["r"]}
+        for e in self._plan_entries:                      # coma typed in the Inspector
+            if e.get("ss_coma") and e["target_id"] in reg:
+                reg[e["target_id"]]["size_maj"] = reg[e["target_id"]]["size_min"] = float(e["ss_coma"])
+        for name, t in reg.items():
+            ckey = name.upper().replace(" ", "")
+            for k in (name, ckey):
+                if k in self.targets and not self.targets[k].get("ss_kind"):
+                    break                                   # never shadow a catalog object
+            else:
+                self.targets[name] = t
+                self.targets[ckey] = t
+                self.searchable_names.append(name.upper())
+        self._ss_registered = reg
+        self._ss_reg_key = (key[0], key[1], key[2], key[3], id(self.targets))
+
+    # ── planet + Moon chip strip (search list) ─────────────────────────
+    def _ss_draw_chips(self):
+        row = getattr(self, "_ss_chip_row", None)
+        if row is None or not self._widget_alive(row):
+            return
+        for w in row.winfo_children():
+            w.destroy()
+        lat, lon = self._get_saved_location()
+        if lat is None or lon is None:
+            return
+        night = getattr(self, "night_mode", False)
+        dr = _dark_jd_range(lat, lon)
+        if dr and dr[0] is not None:
+            jd0, jd1 = dr[0], dr[1]
+        else:
+            jd0 = _jd_now() + 0.25
+            jd1 = jd0 + 0.5
+        bodies = []
+        for name in ("Moon",) + SS_PLANETS:
+            try:
+                bodies.append(ss_night_body(name, lat, lon, jd0, jd1))
+            except (ValueError, ZeroDivisionError):
+                continue
+        try:
+            bg = row.master.cget("bg") if night else DAY_TAB_BG   # the Sort line's own color
+        except tk.TclError:
+            bg = DAY_TAB_BG if not night else "#000000"
+        row.configure(bg=bg)
+        up = [b for b in bodies if b["up_any"]]
+        down = [b for b in bodies if not b["up_any"]]
+        for b in up:
+            self._ss_chip(row, b, bg, night)
+        if down:
+            lbl = tk.Label(row, text=f"+{len(down)} down", bg=bg,
+                           fg="#882222" if night else "#5d7387", font=("Helvetica", 8),
+                           highlightthickness=1, highlightbackground="#3a0a0a" if night else "#2e4a63",
+                           padx=6, pady=1)
+            lbl.pack(side="left", padx=(4, 0))
+            ToolTip(lbl, "Below the horizon all night: " + ", ".join(b["name"] for b in down))
+
+    def _ss_chip_text(self, b):
+        hm = _jd_to_local_hhmm
+        if not b["up_any"]:
+            return "down"
+        if b["up_start"] and b["up_end"]:
+            return f"{hm(b['peak_jd'])} · {b['peak_alt']:.0f}°"
+        if b["up_start"]:
+            return f"→ {hm(b['last_jd'])}"
+        if b["up_end"]:
+            return f"↑ {hm(b['first_jd'])}"
+        return f"↑ {hm(b['first_jd'])} → {hm(b['last_jd'])}"
+
+    _SS_SHORT = {"Moon": "Moon", "Mercury": "Mer", "Venus": "Ven", "Mars": "Mars",
+                 "Jupiter": "Jup", "Saturn": "Sat", "Uranus": "Ura", "Neptune": "Nep"}
+
+    def _ss_dot_time(self, b):
+        """Short time under a dot: ↑ rise, → set, or the peak when up all night."""
+        hm = _jd_to_local_hhmm
+        if b["up_start"] and b["up_end"]:
+            return hm(b["peak_jd"])
+        if b["up_end"] or not b["up_start"]:
+            return "↑" + hm(b["first_jd"])
+        return "→" + hm(b["last_jd"])
+
+    def _ss_chip(self, parent, b, bg, night):
+        """One planet dot: disk to scale and phase, short name, short time."""
+        down = not b["up_any"]
+        fg, sub = ("#ff5a5a", "#aa3333") if night else ("#e8dcc0", "#9c8d6b")
+        chip = tk.Frame(parent, bg=bg, cursor="hand2")
+        chip.pack(side="left", padx=(0, 2))
+        cv = tk.Canvas(chip, width=20, height=18, bg=bg, highlightthickness=0)
+        cv.pack()
+        self._ss_draw_disk(cv, b, night, down, cy=9, scale=0.95)
+        tk.Label(chip, text=self._SS_SHORT.get(b["name"], b["name"][:3]), bg=bg, fg=fg,
+                 font=("Helvetica", 8, "bold"), width=5).pack()
+        tk.Label(chip, text=self._ss_dot_time(b), bg=bg, fg=sub,
+                 font=("Helvetica", 8), width=6).pack()
+        hm = _jd_to_local_hhmm
+        lines = [b["name"]]
+        if b.get("mag") is not None:
+            lines.append(f"mag {b['mag']:.1f} · {b['diam_arcsec']:.0f}″ disk · {b['illum'] * 100:.0f}% lit")
+        else:
+            lines.append(f"{b['illum'] * 100:.0f}% lit")
+        if b["up_any"]:
+            lines.append(f"up {hm(b['first_jd'])}–{hm(b['last_jd'])} in the dark · "
+                         f"peak {hm(b['peak_jd'])} · {b['peak_alt']:.0f}°")
+        else:
+            lines.append("below the horizon all night")
+        rh, rm = divmod(b["ra"] / 15.0 * 60, 60)
+        lines.append(f"RA {int(rh):02d}h{rm:04.1f}m · Dec {b['dec']:+.1f}°"
+                     + (f" · {b['delta']:.2f} AU" if b.get("delta") else ""))
+        tip = "\n".join(lines)
+        for w in [chip] + list(chip.winfo_children()):
+            ToolTip(w, tip)
+
+    @staticmethod
+    def _ss_disk_radius(b):
+        if b["name"] == "Moon":
+            return 8.5
+        d = max(1.0, b.get("diam_arcsec") or 1.0)
+        return 3.0 + 5.0 * min(1.0, math.log10(d + 1) / math.log10(60))
+
+    def _ss_draw_disk(self, cv, b, night, down, cy=10, scale=1.0):
+        """Disk to (log) scale with its phase; the lit side faces the Sun."""
+        r = self._ss_disk_radius(b) * scale
+        cx = 10
+        col = SS_PLANET_COLORS.get(b["name"], "#cccccc")
+        if night:
+            col = "#ff5a5a"
+        dark = "#2a0505" if night else "#2a3340"
+        if down:
+            col = "#552222" if night else "#5b6b7b"
+        cv.create_oval(cx - r, cy - r, cx + r, cy + r, fill=dark, outline="")
+        k = max(0.0, min(1.0, b.get("illum", 1.0)))
+        if k < 0.02:
+            return
+        side = 1 if b.get("evening", True) else -1     # lit limb toward the Sun (west = right)
+        pts = []
+        for i in range(0, 19):
+            th = math.radians(-90 + i * 10)
+            pts += [cx + side * r * math.cos(th), cy + r * math.sin(th)]
+        for i in range(18, -1, -1):
+            th = math.radians(-90 + i * 10)
+            pts += [cx + side * r * math.cos(th) * (1 - 2 * k), cy + r * math.sin(th)]
+        cv.create_polygon(pts, fill=col, outline="", smooth=False)
+
+    @staticmethod
+    def _ss_bold_font():
+        """The standard Settings font, bold (named, so it follows the default)."""
+        try:
+            return tkfont.nametofont("SSDefaultBold")
+        except tk.TclError:
+            base = tkfont.nametofont("TkDefaultFont").actual()
+            return tkfont.Font(name="SSDefaultBold", family=base["family"], size=base["size"], weight="bold")
+
+    def _build_ss_settings_card(self, outer):
+        card = self._make_settings_card(outer, "☄ SOLAR SYSTEM", "#c4b5fd")
+        BOLD = self._ss_bold_font()
+        top = ttk.Frame(card)
+        top.pack(fill="x", padx=8, pady=(2, 4))
+        self._ss_ring = tk.Canvas(top, width=70, height=70, highlightthickness=0, bd=0)
+        self._ss_ring.pack(side="left", padx=(0, 12))
+        txt = ttk.Frame(top)
+        txt.pack(side="left", anchor="w")
+        self._ss_card_lines = ttk.Label(txt, text="", font=BOLD, justify="left",
+                                        wraplength=560)
+        self._ss_card_lines.pack(anchor="w")
+        self._ss_card_sub = ttk.Label(txt, text="", font=("Helvetica", 9), justify="left",
+                                      wraplength=560)
+        self._ss_card_sub.pack(anchor="w", pady=(2, 0))
+        grid = ttk.Frame(card)
+        grid.pack(fill="x", padx=8, pady=(0, 2))
+        self._ss_rows = {}
+        rows = [(k, SS_SOURCES[k][3]) for k in SS_SOURCES] + [("planets", "Planets & Moon")]
+        for i, (k, label) in enumerate(rows):
+            ttk.Label(grid, text=label).grid(row=i, column=0, sticky="w", padx=(0, 16), pady=2)
+            n = ttk.Label(grid, text="", font=("Helvetica", 9), foreground="#8ea3b8")
+            n.grid(row=i, column=1, sticky="e", padx=(0, 12))
+            a = ttk.Label(grid, text="", font=("Helvetica", 9), foreground="#8ea3b8")
+            a.grid(row=i, column=2, sticky="w", padx=(0, 10))
+            bar = tk.Canvas(grid, width=110, height=6, highlightthickness=0, bd=0)
+            if k != "planets":
+                bar.grid(row=i, column=3, sticky="w")
+            self._ss_rows[k] = (n, a, bar)
+        btns = ttk.Frame(card)
+        btns.pack(fill="x", padx=8, pady=(6, 2))
+        self._ss_refresh_btn = ttk.Button(btns, text="⟳ Refresh now",
+                                          command=lambda: self._ss_maybe_refresh(force=True))
+        self._ss_refresh_btn.pack(side="left")
+        ttk.Label(btns, text="Show in list:",
+                  foreground="#8ea3b8").pack(side="left", padx=(16, 4))
+        self._ss_show_vars = {}
+        for k, label in (("comets", "comets"), ("asteroids", "asteroids")):
+            v = tk.BooleanVar(value=bool(self.catalog_filter.get("Comets" if k == "comets" else "Asteroids", True)))
+            self._ss_show_vars[k] = v
+            ttk.Checkbutton(btns, text=label, variable=v,
+                            command=lambda k=k: self._ss_toggle_show(k)).pack(side="left", padx=(0, 6))
+        ttk.Label(card, text="How NINA follows comets and asteroids",
+                  font=BOLD).pack(anchor="w", padx=8, pady=(8, 2))
+        self._ss_follow_var = tk.StringVar(value=self._ss_follow_mode())
+        fgrid = ttk.Frame(card)
+        fgrid.pack(fill="x", padx=8, pady=(2, 0))
+        for col, (key, head, sub) in enumerate((
+                ("legs", "Re-aim in legs", "Any NINA, no plugin"),
+                ("guider", "Orbitals · guider", "PHD2 shifts the lock"),
+                ("mount", "Orbitals · mount", "Mount tracks the comet"))):
+            fgrid.columnconfigure(col, minsize=190)
+            ttk.Radiobutton(fgrid, text=head, value=key, variable=self._ss_follow_var,
+                            style="SSFollow.TRadiobutton",
+                            command=self._ss_toggle_orbitals).grid(row=0, column=col, sticky="w", padx=(0, 18))
+            ttk.Label(fgrid, text=sub, font=("Helvetica", 9), foreground="#8ea3b8").grid(
+                row=1, column=col, sticky="w", padx=(22, 18))
+        self._ss_eq_note = ttk.Label(card, text="⚠ " + self._SS_EQMOD_NOTE, font=("Helvetica", 9),
+                                     foreground="#c4b5fd", wraplength=560, justify="left")
+        self._ss_eq_spacer = ttk.Frame(card, height=8)
+        self._ss_eq_spacer.pack(fill="x")
+        self._ss_show_eq_note()
+        self._ss_card_redraw()
+
+    def _ss_toggle_show(self, key):
+        """Settings "Show in list" box — the same switch as the Comets /
+        Asteroids catalog in ⚙ Filters."""
+        cat = "Comets" if key == "comets" else "Asteroids"
+        val = bool(self._ss_show_vars[key].get())
+        self.catalog_filter[cat] = val
+        if cat in getattr(self, "_catalog_filter_vars", {}):
+            try:
+                self._catalog_filter_vars[cat].set(val)
+            except tk.TclError:
+                pass
+        self._on_catalog_filter_change(cat)
+
+    def _ss_toggle_orbitals(self):
+        self._ss_set_follow_mode(self._ss_follow_var.get())
+        self._ss_show_eq_note()
+
+    def _ss_style_follow_choice(self):
+        """The chosen way reads in the accent color (violet; red at night)."""
+        acc = "#ff7a7a" if self.night_mode else "#c4b5fd"
+        try:
+            st = ttk.Style()
+            st.configure("SSFollow.TRadiobutton", font="TkDefaultFont")
+            st.map("SSFollow.TRadiobutton", foreground=[("selected", acc)],
+                   font=[("selected", self._ss_bold_font())])
+            note = getattr(self, "_ss_eq_note", None)
+            if note is not None and self._widget_alive(note):
+                note.configure(foreground=acc)
+        except tk.TclError:
+            pass
+
+    def _ss_show_eq_note(self):
+        self._ss_style_follow_choice()
+        note = getattr(self, "_ss_eq_note", None)
+        if note is None:
+            return
+        try:
+            if self._ss_follow_var.get() == "mount":
+                note.pack(anchor="w", padx=8, pady=(4, 0), before=self._ss_eq_spacer)
+            else:
+                note.pack_forget()
+        except tk.TclError:
+            pass
+
+    @staticmethod
+    def _ss_age_text(days):
+        if days is None:
+            return "—"
+        if days < 1:
+            return "today"
+        return f"{int(days)} d"
+
+    def _ss_card_redraw(self):
+        """Freshness ring, status lines and per-source rows (day / night colors)."""
+        self._ss_style_follow_choice()
+        ring = getattr(self, "_ss_ring", None)
+        if ring is None or not self._widget_alive(ring):
+            return
+        night = self.night_mode
+        bg = ttk.Style().lookup("TFrame", "background") or ("#000000" if night else "#1e2d3e")
+        track = "#2a0505" if night else "#22324a"
+        good = "#ff5a5a" if night else "#c4b5fd"
+        amber = "#ff8a3a" if night else "#fbbf24"
+        txt = "#ff6a6a" if night else "#e6edf5"
+        dim = "#a83a3a" if night else "#8ea3b8"
+        age = self._ss_age_days()
+        stale = age is not None and age > SS_STALE_DAYS
+        ring.configure(bg=bg)
+        ring.delete("all")
+        ring.create_oval(6, 6, 64, 64, outline=track, width=7)
+        if age is not None:
+            frac = min(1.0, age / SS_STALE_DAYS)
+            if frac > 0.004:
+                ring.create_arc(6, 6, 64, 64, start=90, extent=-359.9 * frac, style="arc",
+                                outline=amber if stale else good, width=7)
+            ring.create_text(35, 31, text=str(int(age)), fill=amber if stale else txt,
+                             font=("Helvetica", 15, "bold"))
+            ring.create_text(35, 47, text="days old", fill=dim, font=("Helvetica", 8))
+        else:
+            ring.create_text(35, 35, text="—", fill=dim, font=("Helvetica", 15, "bold"))
+        # status lines
+        last = getattr(self, "_ss_last_try", None)
+        origins = {v.get("origin") for v in self._ss.values() if v.get("bodies")} if getattr(self, "_ss", None) else set()
+        if getattr(self, "_ss_refreshing", False):
+            line, col = "⟳ Refreshing orbits…", txt
+        elif age is None:
+            line, col = ("No orbit data yet. Comets and asteroids appear after the first "
+                         "download (planets need no data)."), amber
+        elif stale:
+            line, col = (f"⚠ Orbits are {int(age)} days old. Positions may be a few arcminutes off, "
+                         "and newly found comets are missing."), amber
+        else:
+            line, col = "✓ fresh", "#ff6a6a" if night else "#86efac"
+        sub = (f"Orbits refresh by themselves when you're online and they're over "
+               f"{SS_REFRESH_DAYS} days old.")
+        if origins == {"built-in"}:
+            sub += "  Using the snapshot that came with this version."
+        if last is not None and last[1]:
+            sub += f"  Last try: {last[1]}."
+        self._ss_card_lines.configure(text=line, foreground=col)
+        self._ss_card_sub.configure(text=sub, foreground=dim)
+        for k, (n_lbl, a_lbl, bar) in self._ss_rows.items():
+            bar.configure(bg=bg)
+            bar.delete("all")
+            if k == "planets":
+                n_lbl.configure(text="8")
+                a_lbl.configure(text="built in · no download")
+                continue
+            src = self._ss.get(k, {}) if getattr(self, "_ss", None) else {}
+            nb = len(src.get("bodies", []))
+            n_lbl.configure(text=str(nb) if nb else "—")
+            d = (time.time() - src["ts"]) / 86400.0 if src.get("ts") and nb else None
+            a_lbl.configure(text=self._ss_age_text(d) + (" · built-in" if src.get("origin") == "built-in" else ""))
+            bar.create_rectangle(0, 0, 110, 6, fill=track, outline="")
+            if d is not None:
+                bar.create_rectangle(0, 0, max(2, 110 * min(1.0, d / SS_STALE_DAYS)), 6,
+                                     fill=amber if d > SS_STALE_DAYS else good, outline="")
+        try:
+            self._ss_refresh_btn.configure(state="disabled" if getattr(self, "_ss_refreshing", False) else "normal")
+        except tk.TclError:
+            pass
 
     def _make_settings_card(self, parent, title, accent_color):
         """Create a settings section card with a left accent line and section title."""
@@ -7334,6 +8424,11 @@ class AstroApp:
             if rest:
                 tk.Label(mrow, text=rest, bg=BG, fg=MUTED, font=("Helvetica", 8)).pack(side="left")
 
+        # Moving target: motion, trail gauge, Cap subs, coma (2.5)
+        self._insp_ss = self._ss_inspector_info(first, rows)
+        if self._insp_ss:
+            self._ss_build_insp_motion(body, BG, MUTED)
+
         # Acquisition table
         cap = tk.Frame(body, bg=BG)
         cap.pack(fill="x", pady=(6, 1))
@@ -7349,10 +8444,11 @@ class AstroApp:
         # Column headings stay put above the scroll area; the rows scroll
         # (a whole row per step) when the list is longer than the room
         # left after the sky strip — see _insp_fit.
-        COLS = self._INSP_COLS
+        COLS = self._INSP_COLS + ((50,) if self._insp_ss else ())
         head = tk.Frame(body, bg=BG)
         head.pack(fill="x")
-        for c, h in enumerate(("Filter", "Sub (s)", "Subs", "Hours", "Integ")):
+        for c, h in enumerate(("Filter", "Sub (s)", "Subs", "Hours", "Integ")
+                              + (("Trail",) if self._insp_ss else ())):
             head.grid_columnconfigure(c, minsize=COLS[c])
             tk.Label(head, text=h, bg=BG, fg=MUTED, font=("Helvetica", 8)).grid(row=0, column=c, sticky="w")
         tbl_wrap = tk.Frame(body, bg=BG)
@@ -7393,8 +8489,12 @@ class AstroApp:
             subs_l.grid(row=r - 1, column=2, sticky="w")
             integ_l = tk.Label(table, text="", bg=BG, fg="#38bdf8", font=("Helvetica", 10), width=6, anchor="w")
             integ_l.grid(row=r - 1, column=4, sticky="w")
+            trail_l = None
+            if self._insp_ss:
+                trail_l = tk.Label(table, text="", bg=BG, fg="#e6edf5", font=("Helvetica", 9), anchor="w")
+                trail_l.grid(row=r - 1, column=5, sticky="w")
             self._insp_rows.append(dict(row=j, sub=sub_v, hrs=hrs_v, sub_en=ents[0], hrs_en=ents[1],
-                                        subs=subs_l, integ=integ_l))
+                                        subs=subs_l, integ=integ_l, trail=trail_l))
             sub_v.trace_add("write", lambda *a, k=r - 1: self._insp_edited(k, "sub"))
             hrs_v.trace_add("write", lambda *a, k=r - 1: self._insp_edited(k, "hrs"))
 
@@ -7444,6 +8544,791 @@ class AstroApp:
             self._insp_offer = draft.get("offer")    # a pending "match?" survives a rebuild
         self._insp_recalc()
         self.root.after_idle(self._insp_fit)
+
+    # ── moving targets: motion, trailing, Cap subs, coma (2.5) ───────────
+    SS_TRAIL_OK_PX = 2.0                  # sharp up to this smear
+    SS_TRAIL_SOFT_PX = 5.0                # soft up to this, trailed beyond
+    SS_CAP_STEPS = (600, 480, 300, 240, 180, 120, 90, 60, 45, 30, 20, 15, 10, 5, 3, 2, 1)
+
+    def _ss_entry_el(self, e):
+        return e.get("ss_el") or (self._catalog_target(e["target_id"]) or {}).get("ss_el")
+
+    def _ss_scale(self, e):
+        """Image scale (″/px) of a plan row's rig, or None."""
+        scope = self.data.get("scopes", {}).get(e.get("scope"), {})
+        cam = self.data.get("cameras", {}).get(e.get("camera"), {})
+        try:
+            return float(cam.get("pixel_size")) / (float(scope.get("native_fl"))
+                                                   * self._red_float(e.get("reduction"))) * 206.265
+        except (TypeError, ValueError, ZeroDivisionError):
+            return None
+
+    def _ss_motion_span(self, el, jd0, jd1):
+        """{rate ″/min, pa, drift ′} over jd0..jd1 — memoized (the strip redraws a lot)."""
+        key = (el.get("name"), round(el["tp"], 5), round(jd0, 4), round(jd1, 4))
+        memo = self.__dict__.setdefault("_ss_motion_memo", {})
+        if key not in memo:
+            if len(memo) > 400:
+                memo.clear()
+            try:
+                rate, pa = ss_motion(el, (jd0 + jd1) / 2)
+                a, b = ss_small_body(el, jd0), ss_small_body(el, jd1)
+                drift = _ss_sep_arcsec(a["ra"], a["dec"], b["ra"], b["dec"]) / 60.0
+                memo[key] = {"rate": rate, "pa": pa, "drift": drift}
+            except (ValueError, ZeroDivisionError, OverflowError):
+                memo[key] = None
+        return memo[key]
+
+    @staticmethod
+    def _ss_drift_txt(arcmin):
+        return f"{arcmin:.1f}′" if arcmin < 60 else f"{arcmin / 60:.1f}°"
+
+    def _ss_stars_trail(self, e):
+        """Orbitals tracks the comet: then the stars trail, not the comet."""
+        return bool(self.data.get("settings", {}).get("nina_orbitals")) and e.get("ss_follow") == "comet"
+
+    def _ss_block_motion(self, idxs, a_h, b_h, ax):
+        """Night Strip: motion facts for a block (axis hours a..b), or None."""
+        if not idxs:
+            return None
+        e = self._plan_entries[idxs[0]]
+        el = self._ss_entry_el(e)
+        if not el or b_h <= a_h:
+            return None
+        jd0 = ax["d0"] + (a_h - ax["ds"]) / 24.0
+        m = self._ss_motion_span(el, jd0, jd0 + (b_h - a_h) / 24.0)
+        scale = self._ss_scale(e)
+        if not m:
+            return None
+        trails = bool(scale) and any(
+            m["rate"] * float(self._plan_entries[j].get("exp_s") or 0) / 60.0 / scale > self.SS_TRAIL_OK_PX
+            for j in idxs)
+        return {"drift_txt": self._ss_drift_txt(m["drift"]), "trails": trails,
+                "legs": self._ss_legs([self._plan_entries[j] for j in idxs])}
+
+    def _ss_inspector_info(self, first, rows):
+        """Motion facts for the Inspector's block, or None for a fixed target."""
+        el = self._ss_entry_el(first)
+        if not el:
+            return None
+        ax = self._gantt_axis()
+        st = self._parse_h(first.get("start_time") or first.get("win_start"))
+        dur = sum(self._plan_entries[j].get("allocated_hrs") or 0.0 for j in rows)
+        if isinstance(ax, dict) and st is not None and dur > 0:
+            jd0 = ax["d0"] + (_norm_h(st, ax["ax0"]) - ax["ds"]) / 24.0
+            jd1 = jd0 + dur / 24.0
+        else:
+            lat, lon = self._get_saved_location()
+            dr = _dark_jd_range(lat, lon) if lat is not None else None
+            if not dr or dr[0] is None:
+                return None
+            jd0, jd1 = dr[0], dr[1]
+        m = self._ss_motion_span(el, jd0, jd1)
+        if not m:
+            return None
+        t = self._catalog_target(first["target_id"]) or {}
+        coma = first.get("ss_coma") or t.get("size_maj")
+        legs = self._ss_legs([self._plan_entries[j] for j in rows])
+        return dict(m, el=el, kind=first.get("ss_kind") or el.get("kind"), scale=self._ss_scale(first),
+                    legs=legs,
+                    stars=self._ss_stars_trail(first), coma=coma,
+                    coma_est=not first.get("ss_coma"), target_id=first["target_id"])
+
+    SS_LEG_FRACTION = 0.10          # re-aim once it drifts 10% of the frame's short side
+    SS_MAX_LEGS = 12
+
+    @staticmethod
+    def _ss_offset_point(ra, dec, sep_arcsec, pa_deg):
+        """The point sep_arcsec away from (ra, dec) toward position angle pa_deg."""
+        if sep_arcsec <= 0:
+            return ra, dec
+        d, th = math.radians(sep_arcsec / 3600.0), math.radians(pa_deg)
+        r1, d1 = math.radians(ra), math.radians(dec)
+        d2 = math.asin(math.sin(d1) * math.cos(d) + math.cos(d1) * math.sin(d) * math.cos(th))
+        r2 = r1 + math.atan2(math.sin(th) * math.sin(d) * math.cos(d1),
+                             math.cos(d) - math.sin(d1) * math.sin(d2))
+        return math.degrees(r2) % 360.0, math.degrees(d2)
+
+    def _ss_legs(self, rows):
+        """How a moving target's block goes to NINA, or None for a fixed one.
+        Returns dict(mode = "legs" | "one" | "stars" | "orbitals", n, minutes,
+        jd0, jd1, el, sep, pa) — sep/pa: the framing offset from the body."""
+        first = rows[0]
+        el = self._ss_entry_el(first)
+        if not el:
+            return None
+        ax = self._gantt_axis()
+        st = self._parse_h(first.get("start_time") or first.get("win_start"))
+        dur = sum(r.get("allocated_hrs") or 0.0 for r in rows)
+        out = {"el": el, "n": 1, "minutes": dur * 60.0, "sep": 0.0, "pa": 0.0, "jd0": None, "jd1": None}
+        if isinstance(ax, dict) and st is not None and dur > 0:
+            out["jd0"] = ax["d0"] + (_norm_h(st, ax["ax0"]) - ax["ds"]) / 24.0
+            out["jd1"] = out["jd0"] + dur / 24.0
+        follow = first.get("ss_follow") or "comet"
+        if follow == "stars":
+            return dict(out, mode="stars")
+        fj = first.get("ss_frame_jd")
+        if fj and first.get("framed_ra_deg") is not None:
+            try:
+                o = ss_small_body(el, fj)
+                out["sep"] = _ss_sep_arcsec(o["ra"], o["dec"], first["framed_ra_deg"], first["framed_dec_deg"])
+                out["pa"] = _ss_pa(o["ra"], o["dec"], first["framed_ra_deg"], first["framed_dec_deg"])
+            except (ValueError, ZeroDivisionError):
+                pass
+        if self._ss_orbitals_on():
+            return dict(out, mode="orbitals")
+        if out["jd0"] is None:
+            return dict(out, mode="one")
+        fov = self._rig_fov(first.get("scope"), first.get("camera"), first.get("reduction"))
+        m = self._ss_motion_span(el, out["jd0"], out["jd1"])
+        if not fov or not m:
+            return dict(out, mode="one")
+        step = self.SS_LEG_FRACTION * min(fov) * 60.0            # arcmin
+        n = min(self.SS_MAX_LEGS, max(1, math.ceil(m["drift"] / max(step, 1e-6) - 1e-9)))
+        return dict(out, mode="legs" if n > 1 else "one", n=n, minutes=dur * 60.0 / n)
+
+    _SS_EQMOD_NOTE = 'EQMOD mount? In NINA, open Plugins → Orbitals and set Quirks mode to EQMOD, or the comet will drift.'
+
+    def _ss_track_mode(self):
+        """How Orbitals keeps the body still: "guider" (PHD2 shift) or "mount"."""
+        ov = getattr(self, "_ss_track_override", None)
+        if ov:
+            return ov
+        return "mount" if self.data.get("settings", {}).get("nina_track") == "mount" else "guider"
+
+    def _ss_follow_mode(self):
+        """"legs" | "guider" | "mount" — the three-way choice."""
+        return self._ss_track_mode() if self._ss_orbitals_on() else "legs"
+
+    def _ss_set_follow_mode(self, mode):
+        st = self.data.setdefault("settings", {})
+        st["nina_orbitals"] = mode != "legs"
+        if mode != "legs":
+            st["nina_track"] = mode
+        self.save_data()
+        v = getattr(self, "_ss_follow_var", None)
+        if v is not None:
+            try:
+                if v.get() != mode:
+                    v.set(mode)
+            except tk.TclError:
+                pass
+
+    def _ss_orbitals_on(self):
+        ov = getattr(self, "_ss_orbitals_override", None)
+        return bool(self.data.get("settings", {}).get("nina_orbitals")) if ov is None else ov
+
+    @staticmethod
+    def _ss_orbitals_name(el):
+        """The name the Orbitals plugin files a body under."""
+        if el.get("kind") == "comet":
+            return 1, el.get("name", "")
+        m = re.match(r"^\s*(\d+)\s+(.*?)\s*(?:\((.*)\))?\s*$", el.get("name", ""))
+        if not m:
+            return 2, el.get("name", "")
+        return 2, f"{m.group(1)}/{m.group(2) or (m.group(3) or '').strip()}"
+
+    # ── NINA advanced-sequence JSON (Orbitals) ───────────────────────────
+    _NJ_SEQ = "NINA.Sequencer"
+    _NJ_COLL = ("System.Collections.ObjectModel.ObservableCollection`1[[NINA.Sequencer.{0}, "
+                "NINA.Sequencer]], System.ObjectModel")
+
+    _FLAT_MODES = {"DYNAMICEXPOSURE": 0, "DYNAMICBRIGHTNESS": 1, "SKYFLAT": 2}
+
+    @classmethod
+    def _parse_profile_filter(cls, blk):
+        """One <a:FilterInfo> block of a NINA profile → dict, or None."""
+        def tag(name, text=blk):
+            m = re.search(rf'<a:{name}>(.*?)</a:{name}>', text, re.DOTALL)
+            return m.group(1).strip() if m else None
+        def num(v, kind, dflt):
+            try:
+                return kind(float(v)) if kind is int else float(v)
+            except (TypeError, ValueError):
+                return dflt
+        def binning(text):
+            return [num(tag("_x", text or ""), int, 1), num(tag("_y", text or ""), int, 1)]
+        name = tag("_name")
+        if name is None:
+            return None
+        fw = tag("FlatWizardFilterSettings") or ""
+        mode = tag("FlatWizardMode", fw) or "DYNAMICEXPOSURE"
+        return {
+            "name": name,
+            "position": num(tag("_position"), int, -1),
+            "focus_offset": num(tag("_focusOffset"), int, 0),
+            "af_exposure": num(tag("_autoFocusExposureTime"), float, -1.0),
+            "af_filter": (tag("_autoFocusFilter") or "false").lower() == "true",
+            "af_gain": num(tag("_autoFocusGain"), int, -1),
+            "af_offset": num(tag("_autoFocusOffset"), int, -1),
+            "af_binning": binning(tag("_autoFocusBinning")),
+            "flat": {
+                "mode": cls._FLAT_MODES.get(mode.upper(), num(mode, int, 0)),
+                "mean": num(tag("HistogramMeanTarget", fw), float, 0.5),
+                "tolerance": num(tag("HistogramTolerance", fw), float, 0.1),
+                "max_exp": num(tag("MaxFlatExposureTime", fw), float, 30.0),
+                "min_exp": num(tag("MinFlatExposureTime", fw), float, 0.01),
+                "max_bright": num(tag("MaxAbsoluteFlatDeviceBrightness", fw), int, 32767),
+                "min_bright": num(tag("MinAbsoluteFlatDeviceBrightness", fw), int, 0),
+                "gain": num(tag("Gain", fw), int, -1),
+                "offset": num(tag("Offset", fw), int, -1),
+                "binning": binning(tag("Binning", fw)),
+            },
+        }
+
+    def _nina_wheel(self):
+        """The filter wheel as NINA has it (after a profile import), else
+        built from the filter lists in order."""
+        nf = self.data.get("nina_filters", {}) or {}
+        if nf.get("wheel"):
+            return list(nf["wheel"])
+        pos = nf.get("positions") or {}
+        if pos:
+            return [{"name": n, "position": p} for n, p in sorted(pos.items(), key=lambda kv: kv[1])]
+        order = list(nf.get("lrgb") or []) + list(nf.get("narrowband") or [])
+        return [{"name": n, "position": k} for k, n in enumerate(order)]
+
+    @staticmethod
+    def _nina_num(v):
+        """A number the way NINA's XML writes it: 30, -1, 0.01, 0.5."""
+        f = float(v)
+        return str(int(f)) if f == int(f) else repr(f)
+
+    def _nina_filter_xml(self, raw_name, indent="      "):
+        """<FilterType> lines for a target-set capture (as NINA saves them)."""
+        def esc(t):
+            for ch, e in [("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ('"', "&quot;")]:
+                t = t.replace(ch, e)
+            return t
+        name = self._nina_wheel_name(raw_name or "")
+        if not name:
+            return []
+        w = next((x for x in self._nina_wheel() if x["name"] == name), None)
+        i1, i2, i3 = indent + "  ", indent + "    ", indent + "      "
+        if w is None:
+            return [f"{indent}<FilterType>", f"{i1}<Name>{esc(name)}</Name>", f"{indent}</FilterType>"]
+        N = self._nina_num
+        fl = w.get("flat") or {}
+        modes = {v: k for k, v in self._FLAT_MODES.items()}
+        fb = fl.get("binning") or [1, 1]
+        ab = w.get("af_binning") or [1, 1]
+        return [
+            f"{indent}<FilterType>",
+            f"{i1}<Name>{esc(name)}</Name>",
+            f"{i1}<FocusOffset>{int(w.get('focus_offset', 0))}</FocusOffset>",
+            f"{i1}<Position>{int(w.get('position', -1))}</Position>",
+            f"{i1}<AutoFocusExposureTime>{N(w.get('af_exposure', -1))}</AutoFocusExposureTime>",
+            f"{i1}<AutoFocusFilter>{'true' if w.get('af_filter') else 'false'}</AutoFocusFilter>",
+            f"{i1}<FlatWizardFilterSettings>",
+            f"{i2}<FlatWizardMode>{modes.get(int(fl.get('mode', 0)), 'DYNAMICEXPOSURE')}</FlatWizardMode>",
+            f"{i2}<HistogramMeanTarget>{N(fl.get('mean', 0.5))}</HistogramMeanTarget>",
+            f"{i2}<HistogramTolerance>{N(fl.get('tolerance', 0.1))}</HistogramTolerance>",
+            f"{i2}<MaxFlatExposureTime>{N(fl.get('max_exp', 30))}</MaxFlatExposureTime>",
+            f"{i2}<MinFlatExposureTime>{N(fl.get('min_exp', 0.01))}</MinFlatExposureTime>",
+            f"{i2}<MaxAbsoluteFlatDeviceBrightness>{int(fl.get('max_bright', 32767))}</MaxAbsoluteFlatDeviceBrightness>",
+            f"{i2}<MinAbsoluteFlatDeviceBrightness>{int(fl.get('min_bright', 0))}</MinAbsoluteFlatDeviceBrightness>",
+            f"{i2}<Gain>{int(fl.get('gain', -1))}</Gain>",
+            f"{i2}<Offset>{int(fl.get('offset', -1))}</Offset>",
+            f"{i2}<Binning>", f"{i3}<X>{int(fb[0])}</X>", f"{i3}<Y>{int(fb[1])}</Y>", f"{i2}</Binning>",
+            f"{i1}</FlatWizardFilterSettings>",
+            f"{i1}<AutoFocusBinning>", f"{i2}<X>{int(ab[0])}</X>", f"{i2}<Y>{int(ab[1])}</Y>", f"{i1}</AutoFocusBinning>",
+            f"{i1}<AutoFocusGain>{int(w.get('af_gain', -1))}</AutoFocusGain>",
+            f"{i1}<AutoFocusOffset>{int(w.get('af_offset', -1))}</AutoFocusOffset>",
+            f"{indent}</FilterType>",
+        ]
+
+    def _nina_filter_position(self, name):
+        """Wheel position (0-based) of a filter: from the imported NINA
+        profile, else the order of the filter lists; -1 if unknown."""
+        for w in self._nina_wheel():
+            if w["name"] == name:
+                try:
+                    return int(w.get("position", -1))
+                except (TypeError, ValueError):
+                    return -1
+        return -1
+
+    def _nina_wheel_name(self, name):
+        """The wheel's name for a plan filter: exact, else the one wheel
+        filter that starts the same way (L → Lum, R → Red, O → O3)."""
+        wheel = [w["name"] for w in self._nina_wheel()]
+        if not name or name in wheel:
+            return name
+        lo = name.lower()
+        hits = [w for w in wheel if w.lower().startswith(lo) or lo.startswith(w.lower())]
+        return hits[0] if len(hits) == 1 else name
+
+    def _nina_filter_info(self, name, nid):
+        """FilterInfo for a Switch Filter (as NINA 3.2 saves it), or None."""
+        if not name:
+            return None
+        name = self._nina_wheel_name(name)
+        w = next((x for x in self._nina_wheel() if x["name"] == name), {})
+        fl = w.get("flat") or {}
+        def binning(xy):
+            xy = xy or [1, 1]
+            return {"$id": nid(), "$type": "NINA.Core.Model.Equipment.BinningMode, NINA.Core",
+                    "X": int(xy[0]), "Y": int(xy[1])}
+        f = {"$id": nid(), "$type": "NINA.Core.Model.Equipment.FilterInfo, NINA.Core",
+             "_name": name, "_focusOffset": int(w.get("focus_offset", 0)),
+             "_position": int(w.get("position", -1)),
+             "_autoFocusExposureTime": float(w.get("af_exposure", -1.0)),
+             "_autoFocusFilter": bool(w.get("af_filter", False))}
+        fw = {"$id": nid(), "$type": "NINA.Core.Model.Equipment.FlatWizardFilterSettings, NINA.Core",
+              "FlatWizardMode": int(fl.get("mode", 0)),
+              "HistogramMeanTarget": float(fl.get("mean", 0.5)),
+              "HistogramTolerance": float(fl.get("tolerance", 0.1)),
+              "MaxFlatExposureTime": float(fl.get("max_exp", 30.0)),
+              "MinFlatExposureTime": float(fl.get("min_exp", 0.01)),
+              "MaxAbsoluteFlatDeviceBrightness": int(fl.get("max_bright", 32767)),
+              "MinAbsoluteFlatDeviceBrightness": int(fl.get("min_bright", 0)),
+              "Gain": int(fl.get("gain", -1)), "Offset": int(fl.get("offset", -1))}
+        fw["Binning"] = binning(fl.get("binning"))
+        f["FlatWizardFilterSettings"] = fw
+        f["_autoFocusBinning"] = binning(w.get("af_binning"))
+        f["_autoFocusGain"] = int(w.get("af_gain", -1))
+        f["_autoFocusOffset"] = int(w.get("af_offset", -1))
+        return f
+
+    def _build_orbitals_json(self, entries, title):
+        """(json text, n) — an advanced sequence holding one Orbitals container
+        per moving target (framed to follow the body) in ``entries``."""
+        counter = [0]
+
+        def nid():
+            counter[0] += 1
+            return str(counter[0])
+
+        def coll(kind, values_fn):
+            d = {"$id": nid(), "$type": self._NJ_COLL.format(kind)}
+            d["$values"] = values_fn()
+            return d
+
+        def strategy():
+            return {"$type": "NINA.Sequencer.Container.ExecutionStrategy.SequentialStrategy, NINA.Sequencer"}
+
+        def area(type_name, name, parent_id, items_fn=lambda pid: []):
+            d = {"$id": nid(), "$type": f"NINA.Sequencer.Container.{type_name}, NINA.Sequencer",
+                 "Strategy": strategy(), "Name": name}
+            pid = d["$id"]
+            d["Conditions"] = coll("Conditions.ISequenceCondition", list)
+            d["IsExpanded"] = True
+            d["Items"] = coll("SequenceItem.ISequenceItem", lambda: items_fn(pid))
+            d["Triggers"] = coll("Trigger.ISequenceTrigger", list)
+            d["Parent"] = {"$ref": parent_id}
+            d["ErrorBehavior"], d["Attempts"] = 0, 1
+            return d
+
+        def hms(ra_deg):
+            h = (ra_deg % 360.0) / 15.0
+            hh = int(h); mm = int((h - hh) * 60); ss = (h - hh - mm / 60.0) * 3600.0
+            return hh, mm, round(ss, 5)
+
+        def dms(dec):
+            a = abs(dec); dd = int(a); mm = int((a - dd) * 60); ss = (a - dd - mm / 60.0) * 3600.0
+            return dec < 0, dd, mm, round(ss, 5)
+
+        def smart_exposure(row, parent_id):
+            d = {"$id": nid(), "$type": "NINA.Sequencer.SequenceItem.Imaging.SmartExposure, NINA.Sequencer",
+                 "ErrorBehavior": 0, "Attempts": 1, "Strategy": strategy(), "Name": "Smart Exposure"}
+            sid = d["$id"]
+            d["Conditions"] = coll("Conditions.ISequenceCondition", lambda: [
+                {"$id": nid(), "$type": "NINA.Sequencer.Conditions.LoopCondition, NINA.Sequencer",
+                 "CompletedIterations": 0, "Iterations": int(row.get("n_subs") or 1),
+                 "Parent": {"$ref": sid}}])
+            d["IsExpanded"] = False
+
+            def items():
+                sw = {"$id": nid(), "$type": "NINA.Sequencer.SequenceItem.FilterWheel.SwitchFilter, NINA.Sequencer"}
+                sw["Filter"] = self._nina_filter_info(row.get("filter") or "", nid)
+                sw["Parent"] = {"$ref": sid}
+                sw["ErrorBehavior"], sw["Attempts"] = 0, 1
+                tx = {"$id": nid(), "$type": "NINA.Sequencer.SequenceItem.Imaging.TakeExposure, NINA.Sequencer",
+                      "ExposureTime": float(row.get("exp_s") or 1.0), "Gain": -1, "Offset": -1}
+                tx["Binning"] = {"$id": nid(), "$type": "NINA.Core.Model.Equipment.BinningMode, NINA.Core",
+                                 "X": 1, "Y": 1}
+                tx.update({"ImageType": "LIGHT", "ExposureCount": 0, "Parent": {"$ref": sid},
+                           "ErrorBehavior": 0, "Attempts": 1})
+                return [sw, tx]
+            d["Items"] = coll("SequenceItem.ISequenceItem", items)
+
+            d["Triggers"] = coll("Trigger.ISequenceTrigger", list)     # no dither (as the target set)
+            d["Parent"] = {"$ref": parent_id}
+            return d
+
+        def runner(items_fn, parent_id=None):
+            r = {"$id": nid(), "$type": "NINA.Sequencer.Container.SequentialContainer, NINA.Sequencer",
+                 "Strategy": strategy(), "Name": None}
+            rid = r["$id"]
+            r["Conditions"] = coll("Conditions.ISequenceCondition", list)
+            r["IsExpanded"] = True
+            r["Items"] = coll("SequenceItem.ISequenceItem", lambda: items_fn(rid))
+            r["Triggers"] = coll("Trigger.ISequenceTrigger", list)
+            r["Parent"] = {"$ref": parent_id} if parent_id else None
+            r["ErrorBehavior"], r["Attempts"] = 0, 1
+            return r
+
+        def container(rows, legs, parent_id):
+            first = rows[0]
+            otype, oname = self._ss_orbitals_name(legs["el"])
+            d = {"$id": nid(), "$type": "NINA.Joko.Plugin.Orbitals.SequenceItems.OrbitalObjectContainer, "
+                                        "NINA.Joko.Plugin.Orbitals",
+                 "ObjectType": otype, "SelectedOrbitalName": oname, "OffsetExpanded": False}
+            cid = d["$id"]
+            d["OffsetCoordinates"] = {"$id": nid(), "$type": "NINA.Joko.Plugin.Orbitals.Utility.InputCoordinatesEx, "
+                                                           "NINA.Joko.Plugin.Orbitals",
+                                      "RAHours": 0, "RAMinutes": 0, "RASeconds": 0.0, "NegativeDec": False,
+                                      "NegativeRA": False, "DecDegrees": 0, "DecMinutes": 0, "DecSeconds": 0.0}
+            d["OffsetSeparationArcsec"] = round(legs["sep"], 2)
+            d["OffsetPositionAngleDeg"] = round(legs["pa"], 3)
+            jd = ((legs["jd0"] + legs["jd1"]) / 2) if legs["jd0"] is not None else _jd_now() + 0.5
+            o = ss_small_body(legs["el"], jd)
+            ra, dec = self._ss_offset_point(o["ra"], o["dec"], legs["sep"], legs["pa"])
+            rh, rm, rs = hms(ra)
+            neg, dd, dm, ds = dms(dec)
+            d["Target"] = {"$id": nid(), "$type": "NINA.Astrometry.InputTarget, NINA.Astrometry",
+                           "Expanded": True, "TargetName": oname,
+                           "PositionAngle": round(float(first.get("rotation_angle") or 0.0), 2)}
+            d["Target"]["InputCoordinates"] = {"$id": nid(), "$type": "NINA.Astrometry.InputCoordinates, "
+                                                                      "NINA.Astrometry",
+                                               "RAHours": rh, "RAMinutes": rm, "RASeconds": rs,
+                                               "NegativeDec": neg, "DecDegrees": dd, "DecMinutes": dm,
+                                               "DecSeconds": ds}
+            d["Strategy"] = strategy()
+            d["Name"] = oname
+            d["Conditions"] = coll("Conditions.ISequenceCondition", list)
+            d["IsExpanded"] = True
+            d["Items"] = coll("SequenceItem.ISequenceItem",
+                              lambda: [smart_exposure(r, cid) for r in rows])
+
+            def triggers():
+                kind = "Telescope" if self._ss_track_mode() == "mount" else "Guider"
+                tr = {"$id": nid(), "$type": f"NINA.Joko.Plugin.Orbitals.SequenceItems.Set{kind}ShiftRateTrigger, "
+                                             "NINA.Joko.Plugin.Orbitals",
+                      "Parent": {"$ref": cid}}
+                tr["TriggerRunner"] = runner(lambda rid: [
+                    {"$id": nid(), "$type": f"NINA.Joko.Plugin.Orbitals.SequenceItems.Set{kind}ShiftRate, "
+                                           "NINA.Joko.Plugin.Orbitals",
+                     "Parent": {"$ref": rid}, "ErrorBehavior": 0, "Attempts": 1}], cid)
+                return [tr]
+            d["Triggers"] = coll("Trigger.ISequenceTrigger", triggers)
+            d["Parent"] = {"$ref": parent_id}
+            d["ErrorBehavior"], d["Attempts"] = 0, 1
+            return d
+
+        movers = []
+        for _key, rows in self._group_plan_entries(entries).items():
+            legs = self._ss_legs(rows)
+            if legs and legs["mode"] == "orbitals":
+                movers.append((rows, legs))
+        root = {"$id": nid(), "$type": "NINA.Sequencer.Container.SequenceRootContainer, NINA.Sequencer",
+                "Strategy": strategy(), "Name": title}
+        rid = root["$id"]
+        root["Conditions"] = coll("Conditions.ISequenceCondition", list)
+        root["IsExpanded"] = True
+        root["Items"] = coll("SequenceItem.ISequenceItem", lambda: [
+            area("StartAreaContainer", "Start", rid),
+            area("TargetAreaContainer", "Targets", rid,
+                 lambda pid: [container(rows, legs, pid) for rows, legs in movers]),
+            area("EndAreaContainer", "End", rid)])
+        root["Triggers"] = coll("Trigger.ISequenceTrigger", list)
+        root["Parent"] = None
+        root["ErrorBehavior"], root["Attempts"] = 0, 1
+        return json.dumps(root, indent=2, ensure_ascii=False), len(movers)
+
+    def _ss_export_choice(self):
+        """Before an export: if a moving target would need re-aim legs and
+        the Orbitals question was never answered, ask it. Returns False when
+        the export was canceled."""
+        self._ss_orbitals_override = None
+        self._ss_track_override = None
+        if "nina_orbitals" in self.data.get("settings", {}):
+            return True
+        self._ss_orbitals_override = False
+        fast = None
+        for _key, rows in self._group_plan_entries(self._plan_entries).items():
+            lg = self._ss_legs(rows)
+            if lg and lg["mode"] == "legs":
+                m = self._ss_motion_span(lg["el"], lg["jd0"], lg["jd1"])
+                fast = (rows[0]["target_id"], m["drift"] if m else 0.0, lg)
+                break
+        self._ss_orbitals_override = None
+        if fast is None:
+            return True
+        ans = self._ss_ask_orbitals(*fast)
+        if ans is None:
+            return False
+        choice, remember = ans
+        if remember:
+            self._ss_set_follow_mode(choice)
+        else:
+            self._ss_orbitals_override = choice != "legs"
+            self._ss_track_override = choice if choice != "legs" else None
+        return True
+
+    def _ss_ask_orbitals(self, name, drift_arcmin, legs):
+        """The one-time dialog. Returns ("legs" | "guider" | "mount", remember) or None."""
+        nm = self.night_mode
+        BG, FG, DIM = ("#140202", "#ff6a6a", "#aa3333") if nm else ("#142233", "#e6edf5", "#a9bccd")
+        ACC = "#ff7a7a" if nm else "#c4b5fd"
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Send to NINA")
+        dlg.configure(bg=BG)
+        dlg.transient(self.root)
+        res = {"v": None}
+        choice = tk.StringVar(value="legs")
+        remember = tk.BooleanVar(value=True)
+        tk.Label(dlg, text=f"☄ How should NINA follow {name}?", bg=BG, fg=FG,
+                 font=("Helvetica", 13, "bold")).pack(anchor="w", padx=18, pady=(16, 2))
+        tk.Label(dlg, text=f"It moves {self._ss_drift_txt(drift_arcmin)} during its block, so NINA "
+                           "needs help keeping it in frame.", bg=BG, fg=DIM,
+                 font=("Helvetica", 10), wraplength=420, justify="left").pack(anchor="w", padx=18)
+        boxes = {}
+        choice.trace_add("write", lambda *_: [b.configure(highlightbackground=ACC if k == choice.get() else DIM)
+                                              for k, b in boxes.items()])
+        for key, head, sub in (
+                ("legs", "Re-aim in legs (works in any NINA)",
+                 f"{legs['n']} legs, re-centered every {legs['minutes']:.0f} min"),
+                ("guider", "Orbitals plugin · guider follows it",
+                 "PHD2 shifts its lock to the comet's motion; the mount tracks the stars"),
+                ("mount", "Orbitals plugin · mount follows it",
+                 "The mount tracks the comet at a custom ASCOM rate (e.g. PlaneWave on PWI4); no guider needed")):
+            box = tk.Frame(dlg, bg=BG, highlightthickness=1, highlightbackground=ACC if key == "legs" else DIM)
+            box.pack(fill="x", padx=18, pady=(10, 0))
+            boxes[key] = box
+            tk.Radiobutton(box, text=head, value=key, variable=choice, bg=BG, fg=FG, selectcolor=BG,
+                           activebackground=BG, activeforeground=FG, font=("Helvetica", 10, "bold"),
+                           highlightthickness=0, anchor="w").pack(fill="x", padx=6, pady=(4, 0))
+            tk.Label(box, text=sub, bg=BG, fg=DIM, font=("Helvetica", 9), anchor="w").pack(
+                fill="x", padx=30, pady=(0, 6))
+        eq_slot = tk.Frame(dlg, bg=BG)
+        eq_slot.pack(fill="x", padx=18)
+        eq = tk.Label(eq_slot, text="⚠ " + self._SS_EQMOD_NOTE, bg=BG, fg=ACC, font=("Helvetica", 9),
+                      wraplength=420, justify="left", anchor="w")
+        def _eq(*_):
+            if choice.get() == "mount":
+                eq.pack(fill="x", pady=(8, 0))
+            else:
+                eq.pack_forget()
+        choice.trace_add("write", _eq)
+        self._ss_orbitals_eq = eq
+        tk.Checkbutton(dlg, text="Remember my choice (change it in Settings → Solar system)",
+                       variable=remember, bg=BG, fg=DIM, selectcolor=BG, activebackground=BG,
+                       font=("Helvetica", 9)).pack(anchor="w", padx=14, pady=(10, 0))
+        btns = tk.Frame(dlg, bg=BG)
+        btns.pack(fill="x", padx=18, pady=(10, 16))
+
+        def done(ok):
+            res["v"] = (choice.get(), bool(remember.get())) if ok else None
+            dlg.destroy()
+        ttk.Button(btns, text="Export", command=lambda: done(True)).pack(side="right")
+        ttk.Button(btns, text="Cancel", command=lambda: done(False)).pack(side="right", padx=(0, 6))
+        dlg.protocol("WM_DELETE_WINDOW", lambda: done(False))
+        self._ss_orbitals_dlg = dlg
+        try:
+            dlg.grab_set()
+        except tk.TclError:
+            pass
+        self.root.wait_window(dlg)
+        self._ss_orbitals_dlg = None
+        return res["v"]
+
+    def _ss_leg_pointings(self, legs):
+        """[(ra, dec)] for each leg's middle (with the framing offset)."""
+        pts = []
+        for k in range(legs["n"]):
+            jd = legs["jd0"] + (legs["jd1"] - legs["jd0"]) * (k + 0.5) / legs["n"]
+            o = ss_small_body(legs["el"], jd)
+            pts.append(self._ss_offset_point(o["ra"], o["dec"], legs["sep"], legs["pa"]))
+        return pts
+
+    def _ss_legs_text(self, legs):
+        if legs["mode"] == "legs":
+            return f"☄ NINA: {legs['n']} legs, re-aimed every {legs['minutes']:.0f} min"
+        if legs["mode"] == "stars":
+            return "☄ NINA: one target on the framed star field"
+        if legs["mode"] == "orbitals":
+            how = "the mount" if self._ss_track_mode() == "mount" else "the guider"
+            return f"☄ NINA: one target, Orbitals follows it with {how}"
+        return "☄ NINA: one target (it stays in frame)"
+
+    def _ss_goto_follow_setting(self):
+        """Open Settings scrolled to the Solar system card's follow choice."""
+        self._sidebar_select(3)
+
+        def _scroll():
+            anchor = getattr(self, "_ss_eq_spacer", None)
+            if anchor is None or not self._widget_alive(anchor):
+                return
+            card = anchor.master
+            cv = card
+            while cv is not None and not isinstance(cv, tk.Canvas):
+                cv = cv.master
+            if cv is None:
+                return
+            try:
+                items = cv.find_all()
+                inner = cv.nametowidget(cv.itemcget(items[0], "window")) if items else None
+                if inner is None:
+                    return
+                cv.update_idletasks()
+                y = card.winfo_rooty() - inner.winfo_rooty()
+                cv.yview_moveto(max(0.0, (y - 12) / max(1, inner.winfo_height())))
+            except (tk.TclError, IndexError):
+                pass
+        self.root.after(120, _scroll)
+        self._show_toast("☄ How NINA follows comets and asteroids — Solar system card")
+
+    def _ss_cap_seconds(self, rate, scale):
+        """Longest standard sub that keeps the smear ≤ SS_TRAIL_OK_PX."""
+        if not rate or not scale:
+            return None
+        for s_ in self.SS_CAP_STEPS:
+            if rate * s_ / 60.0 / scale <= self.SS_TRAIL_OK_PX:
+                return s_
+        return self.SS_CAP_STEPS[-1]
+
+    def _ss_build_insp_motion(self, body, BG, MUTED):
+        info = self._insp_ss
+        nm = self.night_mode
+        pu = "#ff7a7a" if nm else "#c4b5fd"
+        row = tk.Frame(body, bg=BG)
+        row.pack(fill="x", pady=(2, 0))
+        bits = [f"☄ Motion {info['rate']:.1f}″/min", f"drifts {self._ss_drift_txt(info['drift'])}"]
+        if info["scale"] and info["rate"] > 0:
+            bits.append(f"1 px every {info['scale'] / info['rate'] * 60:.0f} s")
+        tk.Label(row, text=" · ".join(bits), bg=BG, fg=pu, font=("Helvetica", 8)).pack(side="left")
+        if info.get("legs"):
+            lrow = tk.Frame(body, bg=BG)
+            lrow.pack(fill="x")
+            tk.Label(lrow, text=self._ss_legs_text(info["legs"]), bg=BG, fg=pu,
+                     font=("Helvetica", 8), anchor="w").pack(side="left")
+            if info["legs"]["mode"] in ("legs", "orbitals"):
+                link = tk.Label(lrow, text="change", bg=BG, fg=pu, cursor="hand2",
+                                font=("Helvetica", 8, "underline"))
+                link.pack(side="left", padx=(6, 0))
+                link.bind("<Button-1>", lambda e: self._ss_goto_follow_setting())
+                self._ss_follow_link = link
+        grow = tk.Frame(body, bg=BG)
+        grow.pack(fill="x", pady=(1, 0))
+        self._ss_gauge = tk.Canvas(grow, width=132, height=10, bg=BG, highlightthickness=0)
+        self._ss_gauge.pack(side="left")
+        self._ss_gauge_lbl = tk.Label(grow, text="", bg=BG, fg=MUTED, font=("Helvetica", 8))
+        self._ss_gauge_lbl.pack(side="left", padx=(6, 0))
+        self._ss_cap_btn = tk.Label(grow, text="", font=("Helvetica", 8, "bold"), padx=7, pady=1,
+                                    cursor="hand2", highlightthickness=1,
+                                    bg="#2a0505" if nm else "#1d1733", fg=pu,
+                                    highlightbackground="#aa2222" if nm else "#c4b5fd")
+        self._ss_cap_btn.bind("<Button-1>", lambda ev: self._ss_cap_subs())
+        ToolTip(self._ss_cap_btn, "Shorten every sub that smears the target over 2 px to this\n"
+                                  "length. Hours stay; subs recalculate. Update plan applies it.")
+        if info["kind"] == "comet":
+            crow = tk.Frame(body, bg=BG)
+            crow.pack(fill="x", pady=(1, 0))
+            tk.Label(crow, text="coma", bg=BG, fg=MUTED, font=("Helvetica", 8)).pack(side="left")
+            self._ss_coma_var = tk.StringVar(value=f"{info['coma']:.0f}" if info["coma"] else "")
+            self._ss_coma_init = self._ss_coma_var.get()
+            en = tk.Entry(crow, textvariable=self._ss_coma_var, width=4, font=("Helvetica", 8),
+                          bg="#0a131f", fg="#ffffff", insertbackground="#ffffff", relief="flat",
+                          highlightthickness=1, highlightbackground="#2e4a63", justify="right")
+            en.pack(side="left", padx=(4, 1))
+            en.bind("<Return>", lambda ev: self._ss_set_coma())
+            en.bind("<FocusOut>", lambda ev: self._ss_set_coma())
+            self._ss_coma_note = tk.Label(crow, text="′ (estimate — type what you see)" if info["coma_est"]
+                                          else "′ (yours)", bg=BG, fg=MUTED, font=("Helvetica", 8))
+            self._ss_coma_note.pack(side="left")
+            ToolTip(en, "Coma diameter in arcminutes. No catalog lists it, so the app\n"
+                        "estimates it; type the size you see. Used for framing and the score.")
+
+    def _ss_insp_trails(self, rows, vals):
+        """Trail column, amber sub cells, gauge and Cap button (live)."""
+        info = getattr(self, "_insp_ss", None)
+        if not info or not info.get("scale") or not rows or rows[0].get("trail") is None:
+            return
+        nm = self.night_mode
+        green, amber, red = ("#ff6a6a", "#ff8a3a", "#ff2222") if nm else ("#4ade80", "#fbbf24", "#f87171")
+        worst = 0.0
+        for r, v in zip(rows, vals):
+            if v is None:
+                r["trail"].config(text="—", fg=red)
+                continue
+            px = info["rate"] * v[0] / 60.0 / info["scale"]
+            worst = max(worst, px)
+            col = green if px <= self.SS_TRAIL_OK_PX else amber if px <= self.SS_TRAIL_SOFT_PX else red
+            r["trail"].config(text=f"● {px:.1f} px" if px < 10 else f"● {px:.0f} px", fg=col)
+            if px > self.SS_TRAIL_OK_PX:
+                r["sub_en"].config(highlightbackground=amber)
+        g = getattr(self, "_ss_gauge", None)
+        if g is not None and self._widget_alive(g):
+            g.delete("all")
+            W, top = 132, 10.0
+            x2, x5 = W * self.SS_TRAIL_OK_PX / top, W * self.SS_TRAIL_SOFT_PX / top
+            g.create_rectangle(0, 2, x2, 8, fill=green, outline="")
+            g.create_rectangle(x2, 2, x5, 8, fill=amber, outline="")
+            g.create_rectangle(x5, 2, W, 8, fill=red, outline="")
+            xm = min(W - 2, W * worst / top)
+            g.create_rectangle(xm - 1.5, 0, xm + 1.5, 10, fill="#ffffff", outline="")
+            word = "sharp" if worst <= self.SS_TRAIL_OK_PX else "soft" if worst <= self.SS_TRAIL_SOFT_PX else "trailed"
+            self._ss_gauge_lbl.config(text=(f"stars {word} · {worst:.1f} px (Orbitals tracks it)"
+                                            if info["stars"] else f"{word} · {worst:.1f} px"))
+        cap = self._ss_cap_seconds(info["rate"], info["scale"])
+        btn = getattr(self, "_ss_cap_btn", None)
+        if btn is not None and self._widget_alive(btn):
+            if cap and worst > self.SS_TRAIL_OK_PX and not info["stars"]:
+                btn.config(text=f"☄ Cap at {cap} s")
+                btn.pack(side="right")
+            else:
+                btn.pack_forget()
+
+    def _ss_cap_subs(self):
+        """Set every trailing sub to the cap — an ordinary unsaved edit."""
+        info = getattr(self, "_insp_ss", None)
+        cap = self._ss_cap_seconds(info["rate"], info["scale"]) if info else None
+        if not cap:
+            return
+        self._insp_suppress = True
+        try:
+            for r in getattr(self, "_insp_rows", []):
+                try:
+                    if float(r["sub"].get()) > cap:
+                        r["sub"].set(f"{cap:g}")
+                except ValueError:
+                    r["sub"].set(f"{cap:g}")
+        finally:
+            self._insp_suppress = False
+        self._insp_offer = None
+        self._insp_recalc()
+
+    def _ss_set_coma(self):
+        """Coma typed in the Inspector: saved on every plan row of the target
+        and used for framing and the score."""
+        info = getattr(self, "_insp_ss", None)
+        var = getattr(self, "_ss_coma_var", None)
+        if not info or var is None:
+            return
+        try:
+            if var.get().strip() == getattr(self, "_ss_coma_init", None):
+                return                                  # unchanged (focus just moved)
+            v = float(var.get())
+        except ValueError:
+            return
+        if not 0.1 <= v <= 600:
+            return
+        for e in self._plan_entries:
+            if e["target_id"] == info["target_id"]:
+                e["ss_coma"] = round(v, 1)
+        t = self._catalog_target(info["target_id"])
+        if t is not None:
+            t["size_maj"] = t["size_min"] = round(v, 1)
+        self._insp_ss["coma"], self._insp_ss["coma_est"] = round(v, 1), False
+        self._ss_coma_init = var.get().strip()
+        try:
+            self._ss_coma_note.config(text="′ (yours)")
+        except (AttributeError, tk.TclError):
+            pass
+        self._grid_scan_cache = None
+        self._insp_draw_sky()
+        self._show_toast(f"☄ {info['target_id']}: coma {v:g}′ used for framing")
 
     _INSP_SKY_MIN = 90
     _INSP_ROW_H = 26                       # one filter row (scroll step)
@@ -7724,6 +9609,7 @@ class AstroApp:
             if abs(sub - float(e.get("exp_s") or 0)) > 1e-6 or \
                     abs(hrs - float(e.get("allocated_hrs") or 0)) > 0.005:
                 dirty = True
+        self._ss_insp_trails(rows, vals)
         valid = all(v is not None for v in vals)
         integ_total = sum(self._insp_subs(*v)[1] for v in vals if v is not None)
         self._insp_total_lbl.config(text=f"{integ_total:.2f} h integration" if valid else "—")
@@ -8220,6 +10106,14 @@ class AstroApp:
 
             ra  = first.get("ra_deg")
             dec = first.get("dec_deg")
+            ss_legs = self._ss_legs(group) if first.get("ss_kind") or first.get("ss_el") else None
+            ss_path = []
+            if ss_legs and ss_legs.get("jd0") is not None:
+                j0, j1 = ss_legs["jd0"], ss_legs["jd1"]
+                for lbl, jd in (("Start", j0), ("Middle", (j0 + j1) / 2), ("End", j1)):
+                    o = ss_small_body(ss_legs["el"], jd)
+                    ss_path.append((lbl, _jd_to_local_hhmm(jd), o["ra"], o["dec"]))
+                ra, dec = ss_path[1][2], ss_path[1][3]
             ra_str  = self._fmt_ra_hms(ra)   if ra  is not None else "&mdash;"
             dec_str = self._fmt_dec_dms(dec)  if dec is not None else "&mdash;"
             pa  = first.get("rotation_angle", 0.0) or 0.0
@@ -8227,7 +10121,8 @@ class AstroApp:
             out.append("<div class=\"target\">")
             out.append(f"<h2>{num}. {title}</h2>")
             out.append("<div class=\"fields\">"
-                       f"<span class=\"k\">RA / Dec</span><span>{ra_str} / {dec_str}</span>"
+                       f"<span class=\"k\">RA / Dec{' (mid-block)' if ss_path else ''}</span>"
+                       f"<span>{ra_str} / {dec_str}</span>"
                        f"<span class=\"k\">Position angle</span><span>{pa:.1f}&deg;</span>"
                        f"<span class=\"k\">Scope</span><span>{esc(first.get('scope', ''))}</span>"
                        f"<span class=\"k\">Camera</span><span>{esc(first.get('camera', ''))}</span>"
@@ -8248,6 +10143,25 @@ class AstroApp:
                            f"<td>{e.get('total_int_hrs', 0.0):.2f} h</td>"
                            f"<td>{win}</td></tr>")
             out.append("</tbody></table>")
+
+            if ss_path:
+                kind = "comet" if (ss_legs["el"].get("kind") == "comet") else "asteroid"
+                out.append(f"<table class=\"subs\"><thead><tr><th>Path tonight ({kind})</th>"
+                           "<th>Time</th><th>RA</th><th>Dec</th></tr></thead><tbody>")
+                for lbl, hm, pra, pdec in ss_path:
+                    out.append(f"<tr><td>{lbl}</td><td>{hm}</td>"
+                               f"<td>{self._fmt_ra_hms(pra)}</td><td>{self._fmt_dec_dms(pdec)}</td></tr>")
+                out.append("</tbody></table>")
+                notes = []
+                m = self._ss_motion_span(ss_legs["el"], ss_legs["jd0"], ss_legs["jd1"])
+                if m:
+                    notes.append(f"Moves {self._ss_drift_txt(m['drift'])} during the block")
+                if ss_legs.get("sep"):
+                    notes.append(f"frame offset {ss_legs['sep'] / 60:.1f}&prime; at PA "
+                                 f"{ss_legs['pa']:.0f}&deg; from the {kind}")
+                notes.append(esc(self._ss_legs_text(ss_legs).replace("☄ ", "")))
+                out.append("<div class=\"fields\" style=\"grid-template-columns:1fr\"><span>☄ "
+                           + " &middot; ".join(notes) + "</span></div>")
 
             if lat is None or lon is None:
                 out.append("<div class=\"note\">Observer location not set &mdash; "
@@ -8446,23 +10360,42 @@ class AstroApp:
                      'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
                      'xmlns:xsd="http://www.w3.org/2001/XMLSchema">')
 
+        targets = []                          # (tid, name suffix, ra, dec, entries, leg k, n)
         for (tid, _scope_key, _camera_key), target_entries in groups.items():
             first = target_entries[0]
-
             # Prefer the FOV-framed center (catalog center adjusted for any pan
             # of the framing box); fall back to the catalog center when absent.
-            ra_deg  = first.get("framed_ra_deg")
+            ra_deg = first.get("framed_ra_deg")
             if ra_deg is None:
                 ra_deg = first.get("ra_deg", 0.0)
             dec_deg = first.get("framed_dec_deg")
             if dec_deg is None:
                 dec_deg = first.get("dec_deg", 0.0)
+            legs = None
+            try:
+                legs = self._ss_legs(target_entries)
+            except Exception:          # noqa: BLE001 — never block an export
+                sys.stderr.write(traceback.format_exc())
+            if legs and legs["mode"] == "orbitals":
+                continue                       # goes to the Orbitals sequence instead
+            if legs and legs["mode"] == "legs":
+                for k, (lra, ldec) in enumerate(self._ss_leg_pointings(legs)):
+                    targets.append((tid, f" · leg {k + 1}/{legs['n']}", lra, ldec, target_entries, k, legs["n"]))
+                continue
+            if legs and legs["mode"] in ("one", "orbitals") and legs["jd0"] is not None:
+                # a moving target in one go: aim at the middle of its block
+                o = ss_small_body(legs["el"], (legs["jd0"] + legs["jd1"]) / 2)
+                ra_deg, dec_deg = self._ss_offset_point(o["ra"], o["dec"], legs["sep"], legs["pa"])
+            targets.append((tid, "", ra_deg, dec_deg, target_entries, 0, 1))
+
+        for tid, suffix, ra_deg, dec_deg, target_entries, leg_k, leg_n in targets:
+            first = target_entries[0]
             rah, ram, ras             = _ra_parts(ra_deg)
             decd, decm, decs, neg_dec = _dec_parts(dec_deg)
             pos_angle = first.get("rotation_angle", 0.0)
 
             common = first.get("common", "").strip()
-            target_name = f"{tid} {common}".strip() if common else tid
+            target_name = (f"{tid} {common}".strip() if common else tid) + suffix
             for ch, esc in [("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ('"', "&quot;")]:
                 target_name = target_name.replace(ch, esc)
 
@@ -8483,17 +10416,16 @@ class AstroApp:
             for e in target_entries:
                 exp_s  = e.get("exp_s", 1.0) or 1.0
                 n_subs = e.get("n_subs", 1)  or 1
-                filt_name = e.get("filter", "") or ""
-                for ch, esc in [("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ('"', "&quot;")]:
-                    filt_name = filt_name.replace(ch, esc)
+                if leg_n > 1:                  # this leg's share of the filter's subs
+                    n_subs = (n_subs * (leg_k + 1)) // leg_n - (n_subs * leg_k) // leg_n
+                    if n_subs <= 0:
+                        continue
+                filt_lines = self._nina_filter_xml(e.get("filter", "") or "")
                 lines.append('    <CaptureSequence>')
                 lines.append('      <Enabled>true</Enabled>')
                 lines.append(f'      <ExposureTime>{exp_s}</ExposureTime>')
                 lines.append('      <ImageType>LIGHT</ImageType>')
-                if filt_name:
-                    lines.append('      <FilterType>')
-                    lines.append(f'        <Name>{filt_name}</Name>')
-                    lines.append('      </FilterType>')
+                lines.extend(filt_lines)
                 lines.append('      <Binning>')
                 lines.append('        <X>1</X>')
                 lines.append('        <Y>1</Y>')
@@ -8516,7 +10448,7 @@ class AstroApp:
             lines.append('  </CaptureSequenceList>')
 
         lines.append('</ArrayOfCaptureSequenceList>')
-        return "\n".join(lines) + "\n", len(groups)
+        return "\n".join(lines) + "\n", len(targets)
 
     def _export_nina(self):
         """Export tonight's plan as N.I.N.A. CaptureSequenceList (.ninaTargetSet).
@@ -8543,8 +10475,65 @@ class AstroApp:
                 distinct_rigs.append(rig)
 
         date_tag = datetime.now().strftime("Session_%Y-%m-%d")
+        if not self._ss_export_choice():
+            return
+        try:
+            self._export_nina_files(distinct_rigs, date_tag)
+        finally:
+            self._ss_orbitals_override = None
+            self._ss_track_override = None
 
+    def _ss_stars_note(self, entries):
+        """Export message lines for comets/asteroids framed to follow the stars."""
+        names = []
+        for _key, rows in self._group_plan_entries(entries).items():
+            lg = self._ss_legs(rows)
+            if lg and lg["mode"] == "stars":
+                nm = rows[0]["target_id"]
+                if nm not in names:
+                    names.append(nm)
+        if not names:
+            return ""
+        return ("\n\n" + "\n".join(f"☄ {n} follows the stars (set in Frame), so it's in the target set "
+                                    "as a fixed field." for n in names))
+
+    def _write_orbitals_beside(self, set_path, entries, title):
+        """Write <name>_orbitals.json next to a target set when Orbitals
+        targets exist; returns its path or None."""
+        js, n = self._build_orbitals_json(entries, title)
+        if not n:
+            return None
+        path = os.path.splitext(set_path)[0] + "_orbitals.json"
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(js)
+        return path
+
+    def _export_nina_files(self, distinct_rigs, date_tag):
         if len(distinct_rigs) <= 1:
+            xml, n_targets = self._build_nina_xml(self._plan_entries)
+            if n_targets == 0 and self._build_orbitals_json(self._plan_entries, "")[1]:
+                # ---------- Orbitals only: just the sequence ----------
+                path = filedialog.asksaveasfilename(
+                    title="Export Orbitals sequence for NINA",
+                    initialdir=str(self._get_sessions_dir()),
+                    initialfile=f"{date_tag}_orbitals",
+                    defaultextension=".json",
+                    filetypes=[("NINA advanced sequence", "*.json"), ("All files", "*.*")],
+                )
+                if not path:
+                    return
+                js, n = self._build_orbitals_json(self._plan_entries,
+                                                  os.path.splitext(os.path.basename(path))[0])
+                try:
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(js)
+                    messagebox.showinfo("Exported",
+                        f"Orbitals sequence exported with {n} comet(s) / asteroid(s):\n{path}\n"
+                        "(open it in NINA's Advanced Sequencer)"
+                        + self._ss_stars_note(self._plan_entries))
+                except OSError as exc:
+                    messagebox.showerror("Export Failed", f"Could not write file.\n\nDetail: {exc}")
+                return
             # ---------- single-rig: original behavior ----------
             path = filedialog.asksaveasfilename(
                 title="Export as NINA Target Set",
@@ -8555,12 +10544,16 @@ class AstroApp:
             )
             if not path:
                 return
-            xml, n_targets = self._build_nina_xml(self._plan_entries)
             try:
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(xml)
+                orb = self._write_orbitals_beside(path, self._plan_entries,
+                                                  os.path.splitext(os.path.basename(path))[0])
                 messagebox.showinfo("Exported",
-                    f"NINA target set exported with {n_targets} target(s):\n{path}")
+                    f"NINA target set exported with {n_targets} target(s):\n{path}"
+                    + (f"\n\nComets / asteroids for the Orbitals plugin:\n{orb}\n"
+                       "(open it in NINA's Advanced Sequencer)" if orb else "")
+                    + self._ss_stars_note(self._plan_entries))
             except OSError as exc:
                 messagebox.showerror("Export Failed",
                     f"Could not write file.\n\nDetail: {exc}")
@@ -8585,11 +10578,16 @@ class AstroApp:
                 fname = f"{date_tag}_{safe_scope}_{safe_camera}.ninaTargetSet"
                 fpath = os.path.join(out_dir, fname)
 
-                xml, _ = self._build_nina_xml(rig_entries)
+                xml, n_rig = self._build_nina_xml(rig_entries)
                 try:
-                    with open(fpath, "w", encoding="utf-8") as f:
-                        f.write(xml)
-                    saved_paths.append(fpath)
+                    if n_rig or not self._build_orbitals_json(rig_entries, "")[1]:
+                        with open(fpath, "w", encoding="utf-8") as f:
+                            f.write(xml)
+                        saved_paths.append(fpath)
+                    orb = self._write_orbitals_beside(fpath, rig_entries,
+                                                      os.path.splitext(fname)[0])
+                    if orb:
+                        saved_paths.append(orb)
                 except OSError as exc:
                     messagebox.showerror("Export Failed",
                         f"Could not write file for '{scope_name} / {camera_name}'.\n\nDetail: {exc}")
@@ -8597,8 +10595,8 @@ class AstroApp:
 
             summary = "\n".join(os.path.basename(p) for p in saved_paths)
             messagebox.showinfo("Exported",
-                f"Exported {len(saved_paths)} NINA target set(s) "
-                f"to {out_dir}:\n\n{summary}")
+                f"Exported {len(saved_paths)} NINA file(s) "
+                f"to {out_dir}:\n\n{summary}" + self._ss_stars_note(self._plan_entries))
 
     def _load_session(self):
         """Load a saved session file, prompting to save the current plan first."""
@@ -8706,10 +10704,13 @@ class AstroApp:
 
     def _get_saved_location(self):
         """Return the observer's saved (lat, lon) in degrees, or (None, None) if unset."""
+        global _NIGHT_SITE
         loc = self.data.get("location", {})
         lat, lon = loc.get("lat"), loc.get("lon")
         if lat is not None and lon is not None:
+            _NIGHT_SITE = (float(lat), float(lon))
             return float(lat), float(lon)
+        _NIGHT_SITE = None
         return None, None
 
     # ── Named location profiles ───────────────────────────────────────────
@@ -8930,7 +10931,7 @@ class AstroApp:
         a dict, is filled with each kept target's tonight-score inputs
         (see _tonight_inputs), keyed by id.
         """
-        month = _planning_local_noon().month
+        month = _night_local_noon().month
         if month in [12, 1, 2]:
             season = "Winter"
         elif month in [3, 4, 5]:
@@ -8947,7 +10948,8 @@ class AstroApp:
                 t = self.targets.get(key) or self.common_names_map.get(key)
                 if t:
                     seasonal_ids.add(t["id"])
-            candidates = [t for t in self.targets.values() if t["id"] in seasonal_ids]
+            candidates = [t for t in self.targets.values()
+                          if t["id"] in seasonal_ids or t.get("ss_kind")]
             # deduplicate by id
             seen = set(); unique = []
             for t in candidates:
@@ -9103,10 +11105,16 @@ class AstroApp:
                 default_dir = nina_dir
 
         path = filedialog.askopenfilename(
+            parent=self.root,
             title="Select NINA Profile",
             initialdir=default_dir or None,
             filetypes=[("NINA Profile", "*.profile"), ("All files", "*.*")]
         )
+        try:                                   # Windows: hand focus back to the app
+            self.root.update_idletasks()
+            self.root.focus_force()
+        except tk.TclError:
+            pass
         if not path:
             return
 
@@ -9125,6 +11133,11 @@ class AstroApp:
         )
         search_text = fw_match.group() if fw_match else content
         filters = re.findall(r'<a:_name>(.*?)</a:_name>', search_text)
+        wheel = [w for w in (self._parse_profile_filter(b) for b in re.findall(
+            r'<a:FilterInfo\b.*?</a:FilterInfo>', search_text, re.DOTALL)) if w]
+        if not wheel:
+            wheel = [{"name": nm, "position": k} for k, nm in enumerate(filters)]
+        filter_pos = {w["name"]: w["position"] for w in wheel}
 
         # ── 4. Parse TelescopeSettings → scope_info | None ───────────────────
         # NINA always emits the <TelescopeSettings> block even when no scope
@@ -9173,7 +11186,7 @@ class AstroApp:
             bw_dlg = tk.Toplevel(self.root)
             bw_dlg.title("Narrowband Filter Bandwidth")
             bw_dlg.resizable(False, False)
-            bw_dlg.grab_set()
+            bw_dlg.transient(self.root)
 
             nb_list = ", ".join(nb_filters)
             ttk.Label(bw_dlg,
@@ -9221,6 +11234,8 @@ class AstroApp:
             bw_dlg.bind("<Return>", lambda e: _bw_ok())
             bw_dlg.bind("<Escape>", lambda e: _bw_cancel())
             self._theme_popup(bw_dlg)
+            self._numeric_keys(bw_combo)
+            self._focus_popup(bw_dlg, bw_combo)
 
             bw_dlg.wait_window()
 
@@ -9477,6 +11492,8 @@ class AstroApp:
                     "lrgb":          lrgb_names  or None,
                     "narrowband":    nb_names    or None,
                     "bandwidth_nm":  float(chosen_bw) if chosen_bw is not None else None,
+                    "positions":     filter_pos,
+                    "wheel":         wheel,
                     "imported_date": datetime.now().strftime("%Y-%m-%d %H:%M"),
                     "scope":         scope_breadcrumb,
                 }
@@ -12124,6 +14141,7 @@ class AstroApp:
             self._draw_image_edge(self.preview_canvas, img_box, survey_deg)
 
         px_per_deg = cw / survey_deg * zoom
+        self._ss_draw_overlay(self.preview_canvas, cw / 2, ch / 2, px_per_deg)
 
         if self._fov_params:
             fw, fh, t_maj, t_min = self._fov_params
@@ -12176,6 +14194,283 @@ class AstroApp:
         self.preview_canvas.create_text(cw//2+1, ch-9,  text=label, fill="black", font=("Helvetica", 8, "bold"))
         self.preview_canvas.create_text(cw//2,   ch-10, text=label, fill="white", font=("Helvetica", 8, "bold"))
         self._fov_update_widen_pill(px_per_deg, survey_deg)
+
+    # ═══════════════════════════════════════════════════════════════════
+    # MOVING TARGETS IN THE FRAME DIALOG (2.5)
+    # ═══════════════════════════════════════════════════════════════════
+    def _ss_frame_setup(self, t):
+        """Time span to show for a comet / asteroid: its block on the active
+        rig if planned, else its window tonight, else the dark. Returns the
+        scrubber state dict, or None."""
+        lat, lon = self._get_saved_location()
+        if lat is None or lon is None or not t.get("ss_el"):
+            return None
+        scope, cam = self.scope_choice.get(), self.camera_choice.get()
+        red = self._red_float(self.reduction_factor.get())
+        rows = [e for e in self._plan_entries
+                if e["target_id"] == t["id"] and e.get("scope") == scope
+                and e.get("camera") == cam and self._same_reducer(e.get("reduction"), red)]
+        jd0 = jd1 = None
+        src = "window"
+        ax = self._gantt_axis()
+        if rows and isinstance(ax, dict):
+            st = self._parse_h(rows[0].get("start_time") or rows[0].get("win_start"))
+            dur = sum(r.get("allocated_hrs") or 0.0 for r in rows)
+            if st is not None and dur > 0:
+                st = _norm_h(st, ax["ax0"])
+                jd0 = ax["d0"] + (st - ax["ds"]) / 24.0
+                jd1 = jd0 + dur / 24.0
+                src = "block"
+        if jd0 is None:
+            inp = (getattr(self, "_grid_inputs", None) or {}).get(t["id"])
+            if inp is None:
+                inp = _tonight_inputs(t["ra_deg"], t["dec_deg"], lat, lon, self._min_alt(),
+                                      _dark_jd_range(lat, lon))
+            if inp and inp.get("win_jd"):
+                jd0, jd1 = inp["win_jd"]
+        if jd0 is None:
+            dr = _dark_jd_range(lat, lon)
+            if dr and dr[0] is not None:
+                jd0, jd1 = dr[0], dr[1]
+        if jd0 is None or jd1 <= jd0:
+            return None
+        tau, follow = 0.5, "comet"
+        if rows:
+            fj = rows[0].get("ss_frame_jd")
+            if fj:
+                tau = max(0.0, min(1.0, (fj - jd0) / (jd1 - jd0)))
+            follow = rows[0].get("ss_follow") or "comet"
+        return {"id": t["id"], "el": t["ss_el"], "kind": t["ss_kind"], "jd0": jd0, "jd1": jd1,
+                "tau": tau, "follow": follow, "src": src}
+
+    def _ss_frame_jd(self, f=None):
+        f = f or self._ss_frame
+        return f["jd0"] + f["tau"] * (f["jd1"] - f["jd0"])
+
+    def _ss_build_frame_controls(self, dlg):
+        bg = "#0d1620"
+        row = tk.Frame(dlg, bg=bg)
+        row.pack(fill="x", padx=16, pady=(6, 0))
+        self._ss_scrub = tk.Canvas(row, height=40, bg=bg, highlightthickness=0, cursor="hand2")
+        self._ss_scrub.pack(fill="x")
+        for ev in ("<ButtonPress-1>", "<B1-Motion>"):
+            self._ss_scrub.bind(ev, self._ss_scrub_event)
+        self._ss_scrub.bind("<Configure>", lambda e: self._ss_draw_scrub())
+        frow = tk.Frame(dlg, bg=bg)
+        frow.pack(pady=(4, 0))
+        tk.Label(frow, text="Frame follows:", bg=bg, fg="#8ea3b8",
+                 font=("Helvetica", 9)).pack(side="left", padx=(0, 6))
+        self._ss_follow_lbls = {}
+        noun = "comet" if self._ss_frame.get("kind") == "comet" else "asteroid"
+        for key, text, tip in (("comet", f"⦿ the {noun}", f"Keep the {noun} centered: the stars drift\n"
+                                                        "(NINA needs re-aims or the Orbitals plugin)"),
+                               ("stars", "✦ the stars", f"A fixed star field the {noun} crosses")):
+            lbl = tk.Label(frow, text=text, font=("Helvetica", 9, "bold"), padx=10, pady=2,
+                           cursor="hand2", highlightthickness=1)
+            lbl.pack(side="left", padx=2)
+            lbl.bind("<Button-1>", lambda e, k=key: self._ss_set_follow(k))
+            ToolTip(lbl, tip)
+            self._ss_follow_lbls[key] = lbl
+        self._ss_style_follow()
+
+    def _ss_style_follow(self):
+        nm = getattr(self, "night_mode", False)
+        for k, lbl in (getattr(self, "_ss_follow_lbls", None) or {}).items():
+            try:
+                on = self._ss_frame and self._ss_frame["follow"] == k
+                if nm:
+                    lbl.config(bg="#2a0505" if on else "#140202", fg="#ff7a7a" if on else "#882222",
+                               highlightbackground="#aa2222" if on else "#3a0a0a")
+                else:
+                    lbl.config(bg="#2a2147" if on else "#13202f", fg="#c4b5fd" if on else "#8ea3b8",
+                               highlightbackground="#c4b5fd" if on else "#2e4a63")
+            except tk.TclError:
+                pass
+
+    def _ss_set_follow(self, key):
+        if not self._ss_frame:
+            return
+        self._ss_frame["follow"] = key
+        self._ss_style_follow()
+        self._redraw_fov_overlay()
+
+    def _ss_scrub_event(self, event):
+        cv = self._ss_scrub
+        if cv is None or not self._ss_frame:
+            return
+        w = max(cv.winfo_width(), 100)
+        self._ss_set_tau((event.x - 40) / (w - 80))
+
+    def _ss_set_tau(self, tau):
+        """Move the scrubber. Following the comet, the frame moves with it."""
+        f = self._ss_frame
+        tau = max(0.0, min(1.0, tau))
+        if not f or abs(tau - f["tau"]) < 1e-9:
+            return
+        t = self.current_target_info or {}
+        ppd = getattr(self, "_ss_last_ppd", None)
+        if f["follow"] == "comet" and ppd and t.get("id") == f["id"]:
+            a = self._ss_offset_deg(t, self._ss_frame_jd())
+            f["tau"] = tau
+            b = self._ss_offset_deg(t, self._ss_frame_jd())
+            self._fov_offset_x -= (b[0] - a[0]) * ppd
+            self._fov_offset_y -= (b[1] - a[1]) * ppd
+        f["tau"] = tau
+        self._ss_draw_scrub()
+        self._redraw_fov_overlay()
+
+    def _ss_offset_deg(self, t, jd):
+        """(east, north) offset in degrees of the body at jd from the image center."""
+        o = ss_small_body(self._ss_frame["el"], jd)
+        d_ra = ((o["ra"] - t["ra_deg"] + 540.0) % 360.0) - 180.0
+        return d_ra * math.cos(math.radians(t["dec_deg"])), o["dec"] - t["dec_deg"]
+
+    def _ss_draw_scrub(self):
+        cv = getattr(self, "_ss_scrub", None)
+        f = getattr(self, "_ss_frame", None)
+        if cv is None or f is None or not self._widget_alive(cv):
+            return
+        nm = getattr(self, "night_mode", False)
+        bg = "#0b0000" if nm else "#0d1620"
+        track, fill, txt = ("#2a0505", "#551111", "#aa3333") if nm else ("#13202f", "#2a2147", "#8ea3b8")
+        knob, mid = ("#ff7a7a", "#cc5522") if nm else ("#c4b5fd", "#fbbf24")
+        cv.configure(bg=bg)
+        cv.delete("all")
+        w = max(cv.winfo_width(), 100)
+        x0, x1, y = 40, w - 40, 14
+        cv.create_rectangle(x0, y - 3, x1, y + 3, fill=track, outline="")
+        cv.create_rectangle(x0, y - 3, x0 + (x1 - x0) * f["tau"], y + 3, fill=fill, outline="")
+        hm = _jd_to_local_hhmm
+        cv.create_text(x0 - 4, y, text=hm(f["jd0"]), anchor="e", fill=txt, font=("Helvetica", 8))
+        cv.create_text(x1 + 4, y, text=hm(f["jd1"]), anchor="w", fill=txt, font=("Helvetica", 8))
+        span_h = (f["jd1"] - f["jd0"]) * 24.0
+        first = math.ceil(((f["jd0"] + 0.5) % 1.0) * 24.0 + _utc_offset_hours() - 1e-9)
+        h0 = ((f["jd0"] + 0.5) % 1.0) * 24.0 + _utc_offset_hours()
+        k = first
+        while k - h0 < span_h:
+            xx = x0 + (x1 - x0) * (k - h0) / span_h
+            cv.create_line(xx, y + 4, xx, y + 8, fill=txt)
+            k += 1
+        xm = (x0 + x1) / 2
+        cv.create_line(xm, y - 8, xm, y + 8, fill=mid, dash=(2, 2))
+        xk = x0 + (x1 - x0) * f["tau"]
+        cv.create_oval(xk - 7, y - 7, xk + 7, y + 7, fill=knob, outline="#ffffff", width=1.5)
+        what = "block" if f["src"] == "block" else "window tonight"
+        cv.create_text(xm, y + 15, text=f"◷ {hm(self._ss_frame_jd())}  ·  drag along its {what}",
+                       fill=txt, font=("Helvetica", 8))
+
+    def _ss_draw_overlay(self, cv, cx0, cy0, ppd):
+        """Track, hour ticks, start/end ghosts, the body at the scrubbed time
+        and a caption line — under the sensor frame."""
+        f = getattr(self, "_ss_frame", None)
+        t = self.current_target_info or {}
+        if not f or t.get("id") != f["id"] or not ppd:
+            return
+        self._ss_last_ppd = ppd
+        nm = getattr(self, "night_mode", False)
+        pu = "#ff7a7a" if nm else "#c4b5fd"
+        cw, ch = self._preview_size()
+        try:
+            def xy(jd):
+                e, n = self._ss_offset_deg(t, jd)
+                return cx0 - e * ppd, cy0 - n * ppd
+            jd0, jd1 = f["jd0"], f["jd1"]
+            pts = [xy(jd0 + (jd1 - jd0) * k / 12.0) for k in range(13)]
+        except (ValueError, ZeroDivisionError, OverflowError):
+            return
+        length = math.hypot(pts[-1][0] - pts[0][0], pts[-1][1] - pts[0][1])
+        cv.create_line(*[c for p in pts for c in p], fill=pu, width=1.5, dash=(3, 4))
+        # hour ticks
+        off = _utc_offset_hours()
+        h0 = ((jd0 + 0.5) % 1.0) * 24.0 + off
+        k = math.ceil(h0 - 1e-9)
+        while (k - h0) / 24.0 < jd1 - jd0:
+            jd = jd0 + (k - h0) / 24.0
+            x, y = xy(jd)
+            cv.create_oval(x - 2.5, y - 2.5, x + 2.5, y + 2.5, fill=pu, outline="")
+            if length > 120:
+                cv.create_text(x + 6, y + 9, text=_jd_to_local_hhmm(jd), anchor="w", fill=pu,
+                               font=("Helvetica", 8))
+            k += 1
+        coma_px = max(4.0, (t.get("size_maj") or 0.1) / 60.0 * ppd) if f["kind"] == "comet" else 4.0
+        for jd, tag in ((jd0, "start"), (jd1, "end")):
+            x, y = xy(jd)
+            r = max(8.0, coma_px / 2)
+            cv.create_oval(x - r, y - r, x + r, y + r, outline=pu, dash=(2, 3))
+            if length > 40:
+                cv.create_text(x + r + 3, y - r, text=tag, anchor="w", fill=pu, font=("Helvetica", 8))
+        # the body now
+        jd_now = self._ss_frame_jd(f)
+        x, y = xy(jd_now)
+        if f["kind"] == "comet":
+            try:
+                tail_pa = math.radians(ss_tail_pa(f["el"], jd_now))
+            except (ValueError, ZeroDivisionError):
+                tail_pa = None
+            r = coma_px / 2
+            if tail_pa is not None:
+                L = coma_px * 3.0
+                ux, uy = -math.sin(tail_pa), -math.cos(tail_pa)      # PA → screen (E left, N up)
+                px_, py_ = -uy, ux
+                tx, ty = x + ux * L, y + uy * L
+                cv.create_polygon(x + px_ * r * 0.5, y + py_ * r * 0.5, tx + px_ * r * 1.2, ty + py_ * r * 1.2,
+                                  tx - px_ * r * 1.2, ty - py_ * r * 1.2, x - px_ * r * 0.5, y - py_ * r * 0.5,
+                                  fill="#aa3333" if nm else "#a7f3d0", outline="", stipple="gray25")
+            halo, core = ("#aa3333", "#ffb0b0") if nm else ("#9be7b5", "#effff2")
+            cv.create_oval(x - r, y - r, x + r, y + r, fill=halo, outline="", stipple="gray25")
+            cv.create_oval(x - r * 0.55, y - r * 0.55, x + r * 0.55, y + r * 0.55, fill=halo, outline="",
+                           stipple="gray50")
+            cv.create_oval(x - 2.5, y - 2.5, x + 2.5, y + 2.5, fill=core, outline="")
+        else:
+            cv.create_oval(x - 2.5, y - 2.5, x + 2.5, y + 2.5, fill="#ffb0b0" if nm else "#ffffff", outline="")
+            cv.create_oval(x - 9, y - 9, x + 9, y + 9, outline=pu, width=1.5)
+        # time chip
+        noun = "comet" if f["kind"] == "comet" else "asteroid"
+        chip = f"◷ {_jd_to_local_hhmm(jd_now)} · on the {noun if f['follow'] == 'comet' else 'stars'}"
+        cv.create_rectangle(8, 8, 8 + 7 * len(chip), 28, fill="#2a0505" if nm else "#2a2147", outline=pu)
+        cv.create_text(14, 18, text=chip, anchor="w", fill=pu, font=("Helvetica", 9))
+        # caption line (above the regular one)
+        try:
+            a, b = ss_small_body(f["el"], jd0), ss_small_body(f["el"], jd1)
+            drift = _ss_sep_arcsec(a["ra"], a["dec"], b["ra"], b["dec"]) / 60.0
+        except (ValueError, ZeroDivisionError):
+            drift = 0.0
+        dtxt = f"{drift:.1f}′" if drift < 60 else f"{drift / 60:.1f}°"
+        parts = []
+        if f["follow"] == "comet":
+            parts.append(f"{noun} centered · stars drift {dtxt}")
+        else:
+            out = self._ss_first_outside(f, xy, cx0, cy0, ppd)
+            if out is None:
+                parts.append(f"in frame start to end · drifts {dtxt}")
+            else:
+                parts.append(f"⚠ {'outside the frame at' if out == jd0 else 'leaves the frame at'} "
+                             f"{_jd_to_local_hhmm(out)} · drifts {dtxt}")
+        if f["kind"] == "comet":
+            parts.append(f"coma ~{t.get('size_maj', 0):.0f}′ (est.)")
+        line = "☄ " + " · ".join(parts)
+        col = ("#ff8a3a" if nm else "#fbbf24") if "⚠" in line else pu
+        cv.create_text(cw // 2 + 1, ch - 25, text=line, fill="black", font=("Helvetica", 8, "bold"))
+        cv.create_text(cw // 2, ch - 26, text=line, fill=col, font=("Helvetica", 8, "bold"))
+
+    def _ss_first_outside(self, f, xy, cx0, cy0, ppd):
+        """First time (jd) the body's center is outside the sensor frame, or None."""
+        if not self._fov_params:
+            return None
+        fw, fh = self._fov_params[0], self._fov_params[1]
+        rw, rh = fw * ppd / 2, fh * ppd / 2
+        fx, fy = cx0 + self._fov_offset_x, cy0 + self._fov_offset_y
+        a = math.radians(self._fov_angle)
+        ca, sa = math.cos(a), math.sin(a)
+        n = 48
+        for k in range(n + 1):
+            jd = f["jd0"] + (f["jd1"] - f["jd0"]) * k / n
+            x, y = xy(jd)
+            dx, dy = x - fx, y - fy
+            u, v = dx * ca + dy * sa, -dx * sa + dy * ca
+            if abs(u) > rw or abs(v) > rh:
+                return jd
+        return None
 
     def _draw_image_edge(self, cv, box, deg):
         """Dashed outline + small label marking where a shrunken (zoom < 1)
@@ -12508,6 +14803,7 @@ class AstroApp:
         fw, fh, t_maj, t_min = self._fov_params
         px = (min(cw, ch) * 0.8) / max(fw, fh, t_maj, t_min) * self._zoom_level
         t = self.current_target_info or {}
+        self._ss_draw_overlay(cv, cw / 2.0, ch / 2.0, px)
         cv.create_polygon(ellipse_points(cw / 2.0, ch / 2.0, t_maj * px, t_min * px, t.get("pos_ang")),
                           outline="#992211" if nm else "cyan", fill="", width=2, smooth=True)
         a = math.radians(self._fov_angle)
@@ -14438,6 +16734,7 @@ class AstroApp:
     _SKYMAP_PREF_LAYERS = ("conlines", "connames", "grid", "mw", "bounds")
     _SKYMAP_PREF_DSO = ("gal", "neb", "dark", "clu", "rem")
     _SKYMAP_PREF_LABELS = ("stars", "dsos", "lens")
+    _SKYMAP_PREF_SOLAR = ("planets", "comets", "asteroids", "tracks")
 
     def _skymap_api_prefs(self, body):
         """POST /api/prefs — the map's Layers panel, deep-sky groups, label
@@ -14461,6 +16758,14 @@ class AstroApp:
             pass
         if isinstance(body.get("hidePlanned"), bool):
             prefs["hidePlanned"] = body["hidePlanned"]
+        if isinstance(body.get("solar"), dict):
+            prefs["solar"] = _bools(body["solar"], self._SKYMAP_PREF_SOLAR)
+            try:
+                cm = float(body["solar"].get("cmag"))
+                if math.isfinite(cm):
+                    prefs["solar"]["cmag"] = round(max(4.0, min(16.0, cm)), 1)
+            except (TypeError, ValueError):
+                pass
 
         def _save():
             settings = self.data.setdefault("settings", {})
@@ -14764,6 +17069,11 @@ class AstroApp:
                 t = getattr(self, "_skymap_target", None)
             elif obj and obj.get("kind") == "dso":
                 t = self._skymap_resolve(obj.get("id"), obj_ra, obj_dec)
+            elif obj and obj.get("kind") == "ss":
+                self._ss_register_targets()
+                t = self.targets.get(str(obj.get("id") or ""))
+                if t is None or not t.get("ss_kind"):
+                    return {"error": f"{obj.get('id')} isn't in tonight's comet / asteroid list."}
             on_object = t is not None
             if t is None:
                 # A sky-map-only object keeps its own position as the target
@@ -14831,6 +17141,14 @@ class AstroApp:
             ra = (t["ra_deg"] + d_ra) % 360.0
             dec = max(-90.0, min(90.0, t["dec_deg"] + (dec - obj_dec)))
 
+        ss_extra = None
+        if t.get("ss_kind"):
+            # A comet / asteroid: the map drew it (and the frame) at the middle
+            # of tonight's dark — that is the framing's time, and the frame
+            # follows the body unless the map says stars.
+            follow = "stars" if body.get("follow") == "stars" else "comet"
+            ss_extra = {"ss_follow": follow, "ss_frame_jd": t.get("ss_jd")}
+
         def _commit():
             if t.get("custom"):
                 self._register_custom_target(t)
@@ -14839,7 +17157,7 @@ class AstroApp:
                 t, prep["scope"], prep["cam"], prep["bortle"], prep["filter_mode"],
                 prep["reduction"], rotation_angle=round(pa, 1),
                 framed_ra_deg=ra, framed_dec_deg=dec, report_text="",
-                allow_update_framing=True, confirm_short_window=False)
+                allow_update_framing=True, confirm_short_window=False, extra=ss_extra)
         try:
             self._run_on_tk(_commit)
         except TimeoutError as exc:
@@ -14942,6 +17260,103 @@ class AstroApp:
         tag, _icon, note, impact, illum, sep = self._moon_condition(pos["ra_deg"], pos["dec_deg"])
         out["moon"] = {"tag": tag, "note": note, "impact": impact,
                        "illum": illum, "sep": round(sep)}
+        if t and t.get("ss_kind"):
+            out["ss"] = {"kind": t["ss_kind"], "rate": round(t.get("ss_rate") or 0.0, 2),
+                         "jd": t.get("ss_jd")}
+        return out
+
+    def _skymap_api_solar(self):
+        """GET /api/solar — tonight's Sun, Moon, planets and listable comets /
+        asteroids for the sky map, at the middle of tonight's dark, with each
+        small body's track across the dark (hourly points, local times)."""
+        def _prep():
+            self._ss_register_targets()
+            lat, lon = self._get_saved_location()
+            reg = dict(getattr(self, "_ss_registered", {}) or {})
+            planned = {pe["target_id"] for pe in self._plan_entries}
+            return {"lat": lat, "lon": lon, "reg": reg, "planned": planned}
+        try:
+            prep = self._run_on_tk(_prep)
+        except TimeoutError as exc:
+            return {"ok": False, "error": str(exc)}
+        lat, lon = prep["lat"], prep["lon"]
+        if lat is None or lon is None:
+            return {"ok": False, "error": "Set an observer location in the app to see tonight's planets and comets."}
+        dr = _dark_jd_range(lat, lon)
+        if dr and dr[0] is not None and dr[1] is not None:
+            jd0, jd1 = dr[0], dr[1]
+        else:
+            jd0 = _jd_now() + 0.25
+            jd1 = jd0 + 0.5
+        jm = (jd0 + jd1) / 2
+        hm = _jd_to_local_hhmm
+        out = {"ok": True, "jd": jm, "dark": [hm(jd0), hm(jd1)], "mid": hm(jm)}
+        ex, ey, ez = _ss_earth_xyz(jm)
+        sra, sdec, _ = _ss_vec_radec(-ex, -ey, -ez)
+        out["sun"] = {"ra": round(sra, 5), "dec": round(sdec, 5)}
+
+        bodies = []
+        for name in ("Moon",) + SS_PLANETS:
+            try:
+                b = ss_night_body(name, lat, lon, jd0, jd1)
+            except (ValueError, ZeroDivisionError):
+                continue
+            ra, dec = b["ra"], b["dec"]
+            if name == "Moon":
+                ra, dec = _ss_precess_from_date(ra, dec, jm)
+            row = {"id": name, "kind": "moon" if name == "Moon" else "planet",
+                   "ra": round(ra, 5), "dec": round(dec, 5),
+                   "mag": None if b.get("mag") is None else round(b["mag"], 1),
+                   "diam": round(b.get("diam_arcsec") or 0.0, 1),
+                   "illum": round(b.get("illum") or 0.0, 3),
+                   "limb_pa": round(_ss_pa(ra, dec, sra, sdec), 1),
+                   "color": SS_PLANET_COLORS.get(name, "#dddddd"),
+                   "up": bool(b["up_any"]),
+                   "rise": hm(b["rise_jd"]) if b.get("rise_jd") else "",
+                   "set": hm(b["set_jd"]) if b.get("set_jd") else "",
+                   "peak": hm(b["peak_jd"]) if b.get("up_any") else "",
+                   "peak_alt": round(b.get("peak_alt") or 0.0)}
+            bodies.append(row)
+        out["planets"] = bodies
+
+        # hourly track points across the dark (local whole hours + the ends)
+        off = _utc_offset_hours()
+        hrs = []
+        j = jd0
+        first = math.ceil(((jd0 + 0.5) * 24.0 + off) - 1e-9)       # first whole local hour
+        h = first
+        while True:
+            jh = (h - off) / 24.0 - 0.5
+            if jh > jd1:
+                break
+            hrs.append(jh)
+            h += 1
+        stamps = [jd0] + [x for x in hrs if jd0 < x < jd1] + [jd1]
+
+        small = []
+        for name, t in prep["reg"].items():
+            el = t.get("ss_el")
+            if not el:
+                continue
+            try:
+                o = ss_small_body(el, jm)
+                track = []
+                for jt in stamps:
+                    p = ss_small_body(el, jt)
+                    lt = hm(jt)
+                    track.append({"ra": round(p["ra"], 5), "dec": round(p["dec"], 5), "t": lt,
+                                  "hour": lt.endswith(":00")})
+                tail = ss_tail_pa(el, jm) if t["ss_kind"] == "comet" else None
+            except (ValueError, ZeroDivisionError, OverflowError):
+                continue
+            small.append({"id": name, "kind": t["ss_kind"],
+                          "ra": round(o["ra"], 5), "dec": round(o["dec"], 5),
+                          "mag": round(o["mag"], 1), "rate": round(t.get("ss_rate") or 0.0, 2),
+                          "coma": round(float(t.get("size_maj") or 0.0), 1) if t["ss_kind"] == "comet" else 0.0,
+                          "tail_pa": None if tail is None else round(tail, 1),
+                          "planned": name in prep["planned"], "track": track})
+        small.sort(key=lambda b: b["mag"])
+        out["small"] = small
         return out
 
     def _skymap_api_plan(self):
@@ -15036,6 +17451,8 @@ class AstroApp:
                             res = app._skymap_api_plan()
                         elif route == "/api/rigs":
                             res = app._skymap_api_rigs()
+                        elif route == "/api/solar":
+                            res = app._skymap_api_solar()
                         else:
                             return self._json(404, {"ok": False, "error": "Unknown API."})
                     except Exception as exc:
@@ -15850,6 +18267,8 @@ class AstroApp:
                 "rotation_angle": e.get("rotation_angle", 0.0),
                 "framed_ra_deg":  e.get("framed_ra_deg"),
                 "framed_dec_deg": e.get("framed_dec_deg"),
+                # moving targets: follow mode, framing time (2.5)
+                **{k: v for k, v in e.items() if k.startswith("ss_")},
             })
         return n_filters
 
@@ -15858,7 +18277,7 @@ class AstroApp:
                                     framed_ra_deg=None, framed_dec_deg=None,
                                     report_text="", allow_update_framing=False,
                                     confirm_short_window=True, alloc_override=None,
-                                    start_override=None, on_done=None):
+                                    start_override=None, on_done=None, extra=None):
         """Compute a target's exposure/window in the background and commit
         it straight to Tonight's Plan — no intermediate queue, no tab jump.
 
@@ -15910,6 +18329,8 @@ class AstroApp:
                     pe["rotation_angle"] = rotation_angle
                     pe["framed_ra_deg"] = framed_ra_deg
                     pe["framed_dec_deg"] = framed_dec_deg
+                    if extra:
+                        pe.update(extra)
                     if report_text:
                         pe["report_text"] = report_text
                 self._mark_grid_touched(t["id"])
@@ -16012,6 +18433,11 @@ class AstroApp:
                     "framed_ra_deg":  framed_ra_deg,
                     "framed_dec_deg": framed_dec_deg,
                 }
+                if t.get("ss_kind") and t.get("ss_el"):
+                    entry["ss_kind"] = t["ss_kind"]
+                    entry["ss_el"] = dict(t["ss_el"])
+                if extra:
+                    entry.update(extra)
                 if not old and alloc_override is not None:
                     # Dropped on a lane / picked from a gap: its own hours and
                     # start, in start order, one Undo step.
@@ -16255,7 +18681,8 @@ class AstroApp:
             if cur is not None:
                 spans.append((cur, ax["ax1"]))
             memo.clear()
-            memo[memo_key] = (spans, _calc_moon_phase()[1])
+            memo[memo_key] = (spans, _calc_moon_phase(
+                ax["d0"] + (ax["de"] - ax["ds"]) / 48.0)[1])      # middle of the dark
         return memo[memo_key]
 
     @staticmethod
@@ -16816,11 +19243,28 @@ class AstroApp:
                 peak_tag = self._g_peak_mark(g, a, bend, h_to_x, by0, by1, ink, P,
                                              ax0, ax1, row_busy)
                 wpx = bx1 - bx0
+                ssm = self._ss_block_motion(g["member_idxs"], a, b, ax) if not ghost else None
+                if ssm:
+                    cv.create_line(bx0 + 6, by1 - 3, bx1 - 6, by1 - 3, width=2,
+                                   fill="#ff7a7a" if self.night_mode else "#7c3aed")
+                    lg = ssm.get("legs")
+                    if lg and lg["mode"] == "legs":
+                        for k in range(1, lg["n"]):
+                            xs = bx0 + (bx1 - bx0) * k / lg["n"]
+                            cv.create_line(xs, by0 + 2, xs, by1 - 2, dash=(2, 3),
+                                           fill="#aa3333" if self.night_mode else "#5b21b6")
+                    if ssm["trails"] and wpx > 70:
+                        bxr = bx1 - (26 if is_sel else 6)
+                        cv.create_text(bxr, by0 + 4, anchor="ne", text="trails",
+                                       fill="#ff7a7a" if self.night_mode else "#c4b5fd",
+                                       font=("Helvetica", 7, "bold"))
                 if wpx > 46:
-                    name = g["target_id"]
+                    name = ("☄ " if ssm else "") + g["target_id"]
                     sub = f"{_fmt_hm(a)}–{_fmt_hm(b)}"
                     if peak_tag:
                         sub += f" · peak {peak_tag}"
+                    if ssm:
+                        sub += f" · drifts {ssm['drift_txt']}"
                     if pv is not None and abs(pv["durs"].get(gi, g["dur"]) - g["dur"]) > 1e-6:
                         sub += f"  (was {g['dur']:.1f}h)"
                     f = tkfont.Font(family="Helvetica", size=9, weight="bold")
@@ -17065,7 +19509,7 @@ class AstroApp:
     def _cloud_state(self, ax):
         """('ok', samples, fetched_ts) | ('loading',) | ('note', text) for
         tonight's axis; starts a background fetch when needed."""
-        plan_day = _planning_local_noon().date()
+        plan_day = _night_local_noon().date()
         ahead = (plan_day - datetime.now().date()).days
         if ahead > 15:
             return ("note", "no cloud forecast this far ahead (16 days max)")
@@ -17226,13 +19670,16 @@ class AstroApp:
         """Tonight score of ``t`` on ``rig`` (see _grid_scores, which does
         the same for the active rig)."""
         fov = self._rig_fov(rig["scope"], rig["camera"], rig["reduction"])
-        fr = self._target_framing(t, fov[0], fov[1]) if fov and fov[0] > 0 else None
+        fr = (self._target_framing(t, fov[0], fov[1])
+              if fov and fov[0] > 0 and t.get("ss_kind") != "asteroid" else None)
         nb = 0.0
         if not self._camera_is_color(rig["camera"]):
             mem = (self.data.get("filter_sets", {}).get(rig["filter_mode"]) or {}).get("members") or []
             nb = sum(1 for m in mem if m.get("type") == "narrowband") / len(mem) if mem else 0.0
         score, parts = tonight_score(inp, fr["span_pct"] if fr else None,
                                      fr["fits"] if fr else True, nb)
+        if t.get("ss_kind") == "asteroid":
+            score, parts = ss_point_score(score, parts, inp)
         return score, parts, inp, fr
 
     def _jd_to_axis_h(self, jd, ax):
@@ -17833,7 +20280,16 @@ class AstroApp:
     def _on_catalog_filter_change(self, catalog):
         """User toggled a catalog checkbox — persist + re-run suggestions."""
         if hasattr(self, "_catalog_filter_vars") and catalog in self._catalog_filter_vars:
-            self.catalog_filter[catalog] = self._catalog_filter_vars[catalog].get()
+            try:
+                self.catalog_filter[catalog] = self._catalog_filter_vars[catalog].get()
+            except tk.TclError:
+                pass
+        _ssk = {"Comets": "comets", "Asteroids": "asteroids"}.get(catalog)
+        if _ssk and _ssk in getattr(self, "_ss_show_vars", {}):
+            try:
+                self._ss_show_vars[_ssk].set(bool(self.catalog_filter.get(catalog, True)))
+            except tk.TclError:
+                pass
         # Persist to settings so the choice survives restart
         self.data.setdefault("settings", {})["catalog_filter"] = dict(self.catalog_filter)
         try:
@@ -18286,6 +20742,15 @@ if __name__ == "__main__":
     if "--skymap-url" in sys.argv:
         _run_skymap_child(sys.argv[sys.argv.index("--skymap-url") + 1])
         sys.exit(0)
+    # Build step: fetch comet / asteroid orbits into a folder that the spec
+    # bundles as the offline snapshot:  python AstroPlanner.py --fetch-orbits solar_system
+    if "--fetch-orbits" in sys.argv:
+        i = sys.argv.index("--fetch-orbits")
+        dest = sys.argv[i + 1] if len(sys.argv) > i + 1 else "solar_system"
+        result = ss_fetch_orbits(dest)
+        for k, v in result.items():
+            print(f"{k:10s} {v}")
+        sys.exit(0 if all(isinstance(v, int) for v in result.values()) else 1)
 
     root = tk.Tk()
     app = AstroApp(root)

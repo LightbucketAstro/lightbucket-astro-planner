@@ -20,6 +20,7 @@
  * right before the script runs.                                      *
  * ------------------------------------------------------------------ */
 :root{
+  --ss:#c4b5fd; --ss-fill:#3c3489; --ss-edge:#5b4a9e;
   --bg:#101826; --panel:#16243a; --sky:#070b13; --border:#2e4a63;
   --text:#e8eef5; --dim:#6b7e92; --faint:#3f5163;
   --accent:#7eb8d4; --accent-bright:#aed0ed; --accent-fill:#234055;
@@ -121,6 +122,16 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
 .cchip.tog:hover{border-color:var(--accent);}
 .cchip.tog.on{color:var(--text);background:var(--accent-fill);border-color:var(--accent);}
 /* Rig menu (opens above the rig chip) */
+/* Solar system (Layers panel + frame follow switch) */
+#layers .ssmag{display:flex;align-items:center;gap:6px;font-size:10px;color:var(--dim);padding:4px 0 2px;}
+#layers .ssmag input[type=range]{flex:1;min-width:0;accent-color:var(--ss);}
+#layers .ssmag b{font-weight:500;color:#cfdbe6;min-width:22px;text-align:right;}
+#ss-note{font-size:9.5px;color:var(--dim);line-height:1.4;padding-top:2px;}
+#ss-note:empty{display:none;}
+.cseg{display:inline-flex;border:0.8px solid var(--ss-edge);border-radius:999px;overflow:hidden;white-space:nowrap;}
+.cseg span{padding:2px 9px;cursor:pointer;color:#8499a8;}
+.cseg span:hover{color:var(--text);}
+.cseg span.on{background:var(--ss-fill);color:var(--ss);}
 #rigmenu{display:none;position:absolute;left:8px;bottom:calc(100% + 8px);min-width:250px;max-width:330px;
   background:var(--glass);border:1px solid var(--border);border-radius:12px;padding:6px;
   box-shadow:0 10px 30px rgba(0,0,0,.45);z-index:9;font-size:11px;}
@@ -236,6 +247,13 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
       <div class="row on" data-dso="dark" title="Show / hide dark nebulae (symbols and labels)"><span class="gl"><svg width="14" height="10"><rect x="3.5" y="1.5" width="7" height="7" fill="none" stroke="#9a9a9a" stroke-width="1.5"/></svg></span><span class="lbl">Dark nebulae</span><span class="cnt" data-cnt="dark">–</span><span class="sw"><span class="knob"></span></span></div>
       <div class="row on" data-dso="clu" title="Show / hide clusters (symbols and labels)"><span class="gl"><svg width="14" height="10"><circle cx="7" cy="5" r="3.8" fill="none" stroke="#ff9900" stroke-width="1.6"/></svg></span><span class="lbl">Clusters</span><span class="cnt" data-cnt="clu">–</span><span class="sw"><span class="knob"></span></span></div>
       <div class="row on" data-dso="rem" title="Show / hide remnants & planetaries (symbols and labels)"><span class="gl"><svg width="14" height="10"><path d="M7 0 L12 5 L7 10 L2 5Z" fill="#19d3d3"/></svg></span><span class="lbl">Remnants &amp; planetaries</span><span class="cnt" data-cnt="rem">–</span><span class="sw"><span class="knob"></span></span></div>
+      <div class="sub" title="From the app's orbit data, drawn at the middle of tonight's dark">SOLAR SYSTEM · TONIGHT</div>
+      <div class="row on" data-ss="planets" title="Show / hide the planets and the Moon (reference only — not plannable)"><span class="gl"><svg width="14" height="10"><circle cx="7" cy="5" r="4" fill="#e8c48a"/></svg></span><span class="lbl">Planets &amp; Moon</span><span class="cnt" data-sscnt="planets">–</span><span class="sw"><span class="knob"></span></span></div>
+      <div class="row on" data-ss="comets" title="Show / hide comets brighter than the limit below"><span class="gl"><svg width="14" height="10"><path d="M5 5 L13 1.5 L13 8.5Z" fill="#c4b5fd" opacity=".35"/><circle cx="5" cy="5" r="3" fill="#e0d9ff"/></svg></span><span class="lbl">Comets</span><span class="cnt" data-sscnt="comets">–</span><span class="sw"><span class="knob"></span></span></div>
+      <div class="row on" data-ss="asteroids" title="Show / hide asteroids brighter than the limit below"><span class="gl"><svg width="14" height="10"><path d="M7 1.5 L10.5 5 L7 8.5 L3.5 5Z" fill="#c4b5fd"/></svg></span><span class="lbl">Asteroids</span><span class="cnt" data-sscnt="asteroids">–</span><span class="sw"><span class="knob"></span></span></div>
+      <div class="row on" data-ss="tracks" title="Each comet / asteroid's path across tonight's dark, with hour ticks"><span class="gl"><svg width="14" height="10"><path d="M1 8 Q7 2 13 4" fill="none" stroke="#c4b5fd" stroke-width="1.3" stroke-dasharray="1.5 2"/></svg></span><span class="lbl">Tracks tonight</span><span class="sw"><span class="knob"></span></span></div>
+      <div class="ssmag" title="Show comets and asteroids down to this magnitude"><span>Comets &amp; asteroids ≤ mag</span><input type="range" id="ss-mag" min="5" max="13" step="0.5" value="12"><b id="ss-mag-lbl">12</b></div>
+      <div id="ss-note"></div>
     </div>
 
     <!-- Labels HUD (top-right): density preset, star / DSO labels, lens -->
@@ -267,6 +285,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
       <label class="pa" title="Position angle, NINA convention (N through E). [ and ] nudge by 1°, Shift by 10°">PA
         <input id="cmp-pa" type="number" min="0" max="359" step="1" value="0">°</label>
       <span id="cmp-snap" class="cchip ok">⌁ on target</span>
+      <span id="cmp-follow" class="cseg" style="display:none" title="Comet / asteroid framing: follow the body (NINA re-aims or Orbitals tracks it), or hold this star field while it drifts through"><span data-f="comet" class="on">⦿ comet</span><span data-f="stars">✦ stars</span></span>
       <span id="cmp-hide" class="cchip tog" title="Show or hide the framings already in Tonight's Plan">◌ Hide planned</span>
       <span class="spacer"></span>
       <input id="cmp-name" type="text" spellcheck="false" maxlength="60"
@@ -298,6 +317,6 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);
 
 </div>
 
-<script src="skymap.js?v=20261001b"></script>
+<script src="skymap.js?v=20261201a"></script>
 </body>
 </html>

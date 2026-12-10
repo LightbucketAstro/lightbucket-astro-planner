@@ -1,6 +1,6 @@
 ================================================================================
               LIGHTBUCKET ASTRO PLANNER - BUILD INSTRUCTIONS
-                              Version 2.4.0
+                              Version 2.5.0
 ================================================================================
 
 These instructions cover building Lightbucket Astro Planner from source on
@@ -25,7 +25,11 @@ Set up the following structure under your home directory on each machine:
             AstroPlanner.spec  <-- PyInstaller spec
             MakeSetupFile.iss       <-- Inno Setup script (Windows only)
 	    MakeDmgFile.sh		macOS script to create DMG (Mac only)
-	SkyMap/			<-- files needed for display of sky map
+	skymap/			<-- files needed for display of sky map
+	    skymap.html, skymap.js   (2.5.0 versions: solar-system layer)
+	    vendor/, data/
+	solar_system/		<-- comet / asteroid orbit snapshot (made in step 0)
+	    comets.txt, asteroids.json, meta.json
 
 Full paths:
     Mac:     /Users/<you>/AstroPlannerDev/
@@ -67,6 +71,30 @@ Download the WebView2 Evergreen Bootstrapper (MicrosoftEdgeWebview2Setup.exe) fr
 
 
 ================================================================================
+2a. BEFORE EVERY RELEASE (both platforms)
+================================================================================
+
+Step 0.  Set the version: __version__ in AstroPlanner.py (the spec and
+         MakeDmgFile.sh read it from there).  On Windows also set AppVer
+         at the top of InstallerBuild\MakeSetupFile.iss to match.
+
+Step 0b. Refresh the comet / asteroid orbit snapshot (needs internet):
+
+             cd ~/AstroPlannerDev                 (Mac)
+             cd %USERPROFILE%\AstroPlannerDev     (Windows)
+             python AstroPlanner.py --fetch-orbits solar_system
+
+         It downloads comets from minorplanetcenter.net and bright
+         asteroids from ssd-api.jpl.nasa.gov into solar_system/ and prints
+         one line per source.  A non-zero exit means a source failed --
+         run it again before building.  The spec refuses to build without
+         this folder and warns if it's more than 14 days old.
+
+         Run it once per release and copy the same solar_system/ folder to
+         the other machine, so Mac and Windows ship the same snapshot.
+
+
+================================================================================
 3. BUILD STEPS - macOS (.app bundle)
 ================================================================================
 
@@ -97,7 +125,8 @@ Step 3.  Verify the output:
 Step 4. Create a .dmg file for distribution:
 	Run the script: ./MakeDmgFile.sh
 
-	Output should be in: ~/AstroPlannerDev/InstallerBuild/installer/LightbucketAstroPlanner-2.4.0.dmg
+	Output should be in: ~/AstroPlannerDev/InstallerBuild/installer/LightbucketAstroPlanner-2.5.0.dmg
+	(The script reads the version from AstroPlanner.py.)
 
 
 ================================================================================
@@ -131,7 +160,7 @@ Step 3.  Build the installer in Inno Setup:
          Output:
 
              ...\InstallerBuild\installer\
-                 LightbucketAstroPlanner-2.4.0-setup.exe
+                 LightbucketAstroPlanner-2.5.0-setup.exe
 
 Step 4.  Test the installer:
 
@@ -184,6 +213,15 @@ SOLUTION: PyInstaller failed to detect a dynamically imported module.  Add
              hiddenimports=['some_missing_module'],
 
          Then rebuild with --clean.
+
+PROBLEM: PyInstaller stops with "Orbit snapshot missing under ...solar_system".
+SOLUTION: Run step 0b (python AstroPlanner.py --fetch-orbits solar_system)
+         from the project folder, then rebuild.
+
+PROBLEM: --fetch-orbits fails for "comets" or "asteroids".
+SOLUTION: The Minor Planet Center or JPL site didn't answer (or a firewall
+         blocked it).  Try again later; the previous snapshot stays in
+         solar_system/ until a fetch succeeds.
 
 PROBLEM: Logo does not appear in the header bar of the running app.
 SOLUTION: Confirm logo.png exists in ~/AstroPlannerDev/ before building.

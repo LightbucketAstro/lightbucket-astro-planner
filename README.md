@@ -33,9 +33,10 @@ In one window it:
 - ⭐ **Scores every target for tonight** — a 0–100 ring on each search-list row weighs dark hours, the Moon, peak altitude and how well it fits your active rig, so **Best tonight** puts the night's best targets first
 - 📍 **Saves named location profiles** so dark-site travelers can switch between home and remote sites in a click from the header — each site keeps its own Bortle class, and every twilight, moon, cloud and altitude calculation follows the active site
 - 📊 **Schedules the night on the Night Strip** — drag a target from the search list straight into a free gap on a rig's lane (or onto a new lane), take a one-click **gap pick**, and see the whole night as one lane per rig: drag a block to move it, double-booked cameras are flagged, and one click packs every rig's night around each target's transit. Click a block to fine-tune its sub-exposures and hours in the Inspector
-- 🚀 **Exports a `.ninaTargetSet` file** you double-click into NINA's Sequencer — multi-rig plans split automatically into one file per telescope
+- ☄️ **Plans comets and bright asteroids** alongside deep-sky targets — scored for tonight, framed with their track and tail drawn in, and exported to NINA re-aimed in legs or tracked by the Orbitals plugin; tonight's planets and Moon are shown for reference
+- 🚀 **Exports a `.ninaTargetSet` file** you double-click into NINA's Sequencer — multi-rig plans split automatically into one file per telescope, with filters written exactly as your NINA filter wheel has them
 - 📄 **Exports a printable plan** as a plain-text summary or a self-contained HTML report that embeds each target's altitude chart and prints to PDF straight from your browser
-- 🧩 **Imports your NINA profile** — pulls in filter-wheel names (LRGB + narrowband, with a bandwidth prompt) and your configured telescope, showing a preview of exactly what will be added or updated before anything is saved, and never touches whichever filter you currently have selected
+- 🧩 **Imports your NINA profile** — pulls in your filter wheel (names, positions and settings; LRGB + narrowband, with a bandwidth prompt) and your configured telescope, showing a preview of exactly what will be added or updated before anything is saved, and never touches whichever filter you currently have selected
 - 🛠️ **Saves reusable equipment "rigs" and filter sets** — build a Rig Library of one-click scope + camera + reducer + filter combinations, and a Filter Library of Filter Sets that can mix LRGB and narrowband channels under a single saved filter wheel
 - 💾 **Saves and reloads sessions** as JSON, with a prompt on close so an evening's planning is never lost by accident
 - 🔴 **Switches between day and night themes** so it's legible outdoors under a red torch and indoors at a desk — in night mode even the DSS sky images turn dim red, so a bright galaxy core never spoils your dark adaptation
@@ -103,7 +104,7 @@ If it's useful to you too, [grab the latest release](https://github.com/Lightbuc
 
 **Requirements:** macOS 11 (Big Sur) or later. Apple Silicon only (Apple Intel support coming in a future release).
 
-1. Download **`LightbucketAstroPlanner-2.4.0.dmg`** from the release page.
+1. Download **`LightbucketAstroPlanner-2.5.0.dmg`** from the release page.
 2. Open the DMG and drag **Lightbucket Astro Planner** into your
    **Applications** folder.
 3. The first time you launch it:
@@ -122,7 +123,7 @@ If it's useful to you too, [grab the latest release](https://github.com/Lightbuc
 
 **Requirements:** Windows 10 (1909 or later) or Windows 11, 64-bit.
 
-1. Download **`LightbucketAstroPlanner-2.4.0-setup.exe`** from the
+1. Download **`LightbucketAstroPlanner-2.5.0-setup.exe`** from the
    release page.
 2. Run the installer. If **Windows Defender SmartScreen** appears:
    - Click **More info**.
@@ -196,7 +197,9 @@ dialog at your NINA `.profile` file. On Windows the picker opens in
 
 The importer reads three things:
 
-- **Filter-wheel names**, sorted into LRGB and narrowband. If narrowband
+- **Your filter wheel** — names sorted into LRGB and narrowband, plus each
+  filter's wheel position, focus offset and autofocus / flat settings, so
+  exports match NINA exactly. If narrowband
   filters are found, you'll be asked for their **bandwidth in nm** — this
   sharpens the sub-exposure recommendation, since narrower filters suppress
   sky background more.
@@ -421,6 +424,14 @@ so you can see what's covered and frame neighbors around it. **◌ Hide
 planned** on the bar clears those outlines when you want a clean view. The
 markers refresh every few seconds while the map is open.
 
+**Solar system.** The Layers panel's *Solar system · tonight* section draws
+the planets, the Moon with its phase, and comets and asteroids with
+tonight's dotted track and hour ticks (a magnitude limit keeps faint ones
+out). Everything is drawn at the middle of tonight's dark. Click a comet for
+its card (with **⌖ Frame here** and **＋ Tonight**); frame one and the bar
+offers **⦿ comet / ✦ stars**, sent with the framing. Planets and the Moon
+have info cards only.
+
 **Navigation and detail.** Drag to pan, scroll or use **− / +** to zoom (the
 field width is shown between them and in the status bar), and **Recenter on
 target** to snap back. The magnitude slider (bottom-left) sets the faintest
@@ -536,6 +547,19 @@ the selected block's corner takes it off tonight's plan (**Undo** puts it
 back), and it stays pinned at the top of the search list with **＋**, ready
 to drag back.
 
+**Comets, asteroids and planets.** Comets and bright asteroids appear in
+the search list with a violet ring, a *comet* / *asteroid* tag and their
+motion (″/min), and are scored like any target (**⚙ Filters** has Comets and
+Asteroids switches). Colored dots on the **Sort** line show tonight's planets
+and the Moon — click one for magnitude, size, % lit, rise, peak and set;
+they're for reference only. Framing a comet, the Frame dialog draws the
+comet (coma, tail away from the Sun), tonight's track with hour ticks and a
+time scrubber, and lets the frame **⦿ follow the comet** (default) or
+**✦ hold the star field**. On the Night Strip a comet's block shows a drift
+streak and a *trails* badge when a sub would smear; the Inspector adds its
+motion, a TRAIL column, **☄ Cap subs at N s**, an editable coma size, and a
+**☄ NINA** line saying how NINA will follow it (with a **change** link).
+
 **Drag to schedule.** Press a search-list row (anywhere but its icons) and
 drag it onto a lane. While you drag, the target's window shows as an amber
 line, the lane's free gaps glow, and a dashed ghost block snaps into the gap
@@ -612,8 +636,15 @@ added, removed or edited), so it can't lose your work.
   detects this and writes one file per scope into a folder you choose. Each
   target carries J2000 coordinates — the framed center if you moved the FOV
   box, otherwise the catalog position — the FOV rotation as NINA's position
-  angle, and your filter names (LRGB, narrowband, and mono luminance) so
-  sequences drop in already framed and matched to your filter wheel.
+  angle, and your filters exactly as NINA has them (after **Import NINA
+  Profile**) so sequences drop in already framed and matched to your
+  filter wheel.
+- **Comets and asteroids in NINA** — a fast mover is either **re-aimed in
+  legs** (consecutive targets along its path; works in any NINA) or, with
+  NINA's **Orbitals** plugin, written to `<name>_orbitals.json` beside the
+  target set for the Advanced Sequencer, where Orbitals tracks it with your
+  guider or your mount. The first export with a fast comet asks which you
+  use; **Settings → Solar system** changes it.
 
 Plans are saved as JSON session files in a `sessions` subfolder. When you
 close the app with entries still in the plan, you're prompted to save first.
@@ -644,7 +675,12 @@ Observer location — including named **location profiles** for multiple
 observing sites, with ☆ to save the current coordinates and ⚙ to rename,
 update, or delete saved sites — analysis preferences, data management
 (NINA profile import, NGC / IC catalog re-download, DSS image cache clear),
-the **Sky-map catalog**, and **Updates**.
+the **Sky-map catalog**, **Updates**, and the ☄ **Solar system** card —
+how old the comet and asteroid orbits are (**⟳ Refresh now**), whether
+comets and asteroids show in the search list, and how NINA follows them
+(re-aim in legs, Orbitals · guider, or Orbitals · mount). Comet orbits come
+from the Minor Planet Center and asteroid orbits from JPL; a snapshot ships
+with the app and refreshes quietly once a week when online.
 
 The **Sky-map catalog** card picks how much detail the sky map loads:
 
@@ -693,6 +729,8 @@ Inside that folder you'll find:
 - `sessions/` — saved `.json` session plans
 - `skymap_catalog/` — Extended / Full sky-map catalog tiers, if you've
   downloaded them
+- `solar_system/` — downloaded comet and asteroid orbits (`comets.txt`,
+  `asteroids.json`, `meta.json`); the app falls back to its bundled snapshot
 - `crash.log` — written only when something goes wrong (a toast tells you,
   once per session); it rolls over to `crash.log.1` past 512 KB. Useful for
   bug reports
@@ -1078,6 +1116,57 @@ carry over as they are:
 - **Fixes:** changing the date or site now redraws the Night Strip for that
   night; the sky band's labels no longer print over each other.
 
+New in 2.5.0, nothing needs migrating — your equipment, sessions and plans
+carry over as they are. To get the new filter export, re-run **Import NINA
+Profile** once (see below).
+
+- **Comets and bright asteroids are full targets.** They're in the search
+  list with a violet ring, a *comet* / *asteroid* tag and their motion
+  (″/min), scored for tonight like everything else, and **Filters** has
+  Comets and Asteroids switches. Drag one onto a lane, take it as a gap
+  pick, frame it, inspect it and send it to NINA.
+- **Planets and the Moon at a glance.** Colored dots on the search list's
+  Sort line show tonight's planets and the Moon; click one for magnitude,
+  size, % lit, rise, peak and set. They're for reference — planetary imaging
+  sessions come in a later version.
+- **Framing a comet.** The Frame dialog draws the comet itself (DSS plates
+  are old), with its coma and its tail away from the Sun, tonight's dotted
+  track with hour ticks, and a time scrubber. Choose whether the frame
+  **⦿ follows the comet** (the default) or **✦ holds the star field** while
+  the comet drifts through.
+- **Night Strip and Inspector know it moves.** A comet's block gets a ☄, a
+  drift streak and a *trails* badge when a sub would smear; the Inspector
+  shows its motion, a TRAIL column per filter, **☄ Cap subs at N s**, an
+  editable coma size, and how NINA will follow it.
+- **Comets in NINA, two ways.** Without plugins, a fast comet is **re-aimed
+  in legs**: the export splits its block into consecutive targets, each
+  aimed at the comet's position at that point. With NINA's **Orbitals**
+  plugin, comets and asteroids go into an advanced-sequence file beside the
+  target set (`<name>_orbitals.json`) and Orbitals tracks them — with your
+  **guider** (PHD2 shift rate) or your **mount** (custom tracking rate, e.g.
+  PlaneWave on PWI4). The first export with a fast comet asks which you
+  use; change it any time in **Settings → Solar system**. EQMOD users with
+  mount tracking: set *Quirks mode* to EQMOD in the Orbitals plugin options.
+- **Filters exported exactly as NINA has them.** **Import NINA Profile** now
+  keeps your whole filter wheel — names, positions, focus offsets,
+  autofocus and flat settings — and both export files write each filter
+  the way NINA saves it. A plan using short names (L, R, G, B…) exports with
+  your wheel's names (Lum, Red, Grn, Blu…).
+- **The sky map shows the solar system.** A *Solar system · tonight* section
+  in Layers draws the planets, the Moon with its phase, and comets and
+  asteroids with tonight's tracks; click one for its card, frame a comet
+  (with the same comet / stars choice) and send it to Tonight.
+- **The report lists a comet's path** — its position at the start, middle
+  and end of its block, with drift and how NINA follows it.
+- **Orbit data, online and off.** Comet orbits come from the Minor Planet
+  Center (minorplanetcenter.net) and bright-asteroid orbits from JPL
+  (ssd-api.jpl.nasa.gov). A snapshot ships with the app, so it works
+  offline; when online it refreshes quietly once a week. **Settings → Solar
+  system** shows how old the orbits are and has **⟳ Refresh now**.
+- **Fixes:** the Moon's % lit now matches planetariums, and "tonight" rolls
+  over at sunrise instead of noon in live mode; typing in the narrowband
+  bandwidth box after picking a NINA profile works on Windows.
+
 ---
 
 ## Reporting Bugs
@@ -1117,4 +1206,8 @@ interoperability via the public `.ninaTargetSet` XML schema. Sharpless H II
 regions derived from VizieR VII/20. Caldwell cross-references per Patrick
 Moore (Sky & Telescope, 1995). Interactive sky map powered by
 [d3-celestial](https://github.com/ofrohn/d3-celestial) by Olaf Frohn
-(BSD-3-Clause).
+(BSD-3-Clause). Comet orbits from the IAU
+[Minor Planet Center](https://minorplanetcenter.net/); asteroid orbits from
+JPL's [Small-Body Database](https://ssd.jpl.nasa.gov/). Comet and asteroid
+tracking in NINA via the [Orbitals plugin](https://github.com/ghilios/NINA.Joko.Plugin.Orbitals)
+by George Hilios.

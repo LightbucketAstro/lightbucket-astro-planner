@@ -11,6 +11,10 @@ Project layout assumed:
         logo.icns                     <- macOS .app bundle icon
         skymap/                       <- interactive sky-map assets (build fails if missing)
             skymap.html, skymap.js, vendor/, data/
+        solar_system/                 <- comet / asteroid orbit snapshot (build fails if missing)
+            comets.txt, asteroids.json, meta.json
+            refresh before every release, from ~/AstroPlannerDev/:
+                python AstroPlanner.py --fetch-orbits solar_system
         InstallerBuild/
             AstroPlanner.spec    <- THIS FILE
             (PyInstaller writes build/ and dist/ here)
@@ -41,6 +45,7 @@ LOGO_ICO    = PROJECT_DIR / "logo.ico"
 LOGO_ICNS   = PROJECT_DIR / "logo.icns"
 SHARPLESS_CSV = PROJECT_DIR / "sharpless_catalog.csv"
 SKYMAP_DIR  = PROJECT_DIR / "skymap"
+SOLAR_DIR   = PROJECT_DIR / "solar_system"
 
 # ---- App version ------------------------------------------------------------
 # Single source of truth: __version__ in AstroPlanner.py (also shown in the
@@ -161,6 +166,33 @@ SKYMAP_EXCLUDES = [
     ".git", "__pycache__", "*.map",               # VCS, caches, source maps
 ]
 skymap_tree = Tree(str(SKYMAP_DIR), prefix="skymap", excludes=SKYMAP_EXCLUDES)
+
+# ---- Comet / asteroid orbit snapshot --------------------------------------
+# Bundled under "solar_system" so _resource_path("solar_system") finds it:
+# the app uses it until its own weekly refresh (MPC + JPL) succeeds, so a
+# first launch offline still lists tonight's comets and asteroids.  Refresh
+# it before each release (from the project folder):
+#     python AstroPlanner.py --fetch-orbits solar_system
+# A missing snapshot stops the build, like the sky map; an old one only warns.
+SOLAR_REQUIRED = ["comets.txt", "asteroids.json", "meta.json"]
+_missing = [f for f in SOLAR_REQUIRED if not (SOLAR_DIR / f).is_file()]
+if _missing:
+    raise SystemExit(
+        "\n[AstroPlanner.spec] Orbit snapshot missing under " + str(SOLAR_DIR) + ":\n    "
+        + "\n    ".join(_missing)
+        + "\nCreate it from the project folder (needs internet):\n"
+          "    python AstroPlanner.py --fetch-orbits solar_system\n")
+try:
+    import json as _json, time as _time
+    _meta = _json.loads((SOLAR_DIR / "meta.json").read_text(encoding="utf-8"))
+    _stamps = [v.get("ts") for v in _meta.values() if isinstance(v, dict) and v.get("ts")]
+    _age = (_time.time() - min(_stamps)) / 86400 if _stamps else None
+    if _age is not None and _age > 14:
+        print(f"[AstroPlanner.spec] WARNING: orbit snapshot is {_age:.0f} days old — "
+              "refresh it with: python AstroPlanner.py --fetch-orbits solar_system")
+except Exception:
+    pass
+datas.append((str(SOLAR_DIR), "solar_system"))
 
 # Choose the executable icon for the current platform.
 if sys.platform == "win32" and LOGO_ICO.exists():

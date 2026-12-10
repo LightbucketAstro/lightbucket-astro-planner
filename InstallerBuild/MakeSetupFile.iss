@@ -1,11 +1,14 @@
+; Keep AppVer in step with __version__ in AstroPlanner.py.
+#define AppVer "2.5.0"
+
 [Setup]
 AppName=Lightbucket Astro Planner
-AppVersion=2.4.0
+AppVersion={#AppVer}
 AppPublisher=Lightbucket Astro [Gerald Walters]
 DefaultDirName={localappdata}\Programs\LightbucketAstroPlanner
 DefaultGroupName=Lightbucket Astro Planner
 OutputDir=installer
-OutputBaseFilename=LightbucketAstroPlanner-2.4.0-setup
+OutputBaseFilename=LightbucketAstroPlanner-{#AppVer}-setup
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest

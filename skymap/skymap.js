@@ -68,7 +68,8 @@
     clearTimeout(prefsTimer);
     prefsTimer = setTimeout(function () {
       var out = { layers: {}, dso: {}, labels: Labels.getPrefs(),
-                  mag: parseFloat(magSlider.value), hidePlanned: Plan.isHidden() };
+                  mag: parseFloat(magSlider.value), hidePlanned: Plan.isHidden(),
+                  solar: Solar.getPrefs() };
       document.querySelectorAll(".row[data-layer]").forEach(function (r) {
         out.layers[r.getAttribute("data-layer")] = r.classList.contains("on");
       });
@@ -141,9 +142,12 @@
         "--faint": "#3f5163", "--accent": "#7eb8d4", "--accent-bright": "#aed0ed",
         "--accent-fill": "#234055", "--glass": "rgba(13,24,38,0.92)",
         "--switch-off": "#27384a", "--switch-on": "#2b5573",
-        "--badge-bg": "#8c4528", "--badge-fg": "#efb6a0"
+        "--badge-bg": "#8c4528", "--badge-fg": "#efb6a0",
+        "--ss": "#c4b5fd", "--ss-fill": "#3c3489", "--ss-edge": "#5b4a9e"
       },
       sky: "#070b13", star: "#ffffff",
+      ss: "#c4b5fd", ssCore: "#efeaff", ssTrack: "rgba(196,181,253,0.75)", ssHour: "#a89ddb",
+      moonDark: "#252a33",
       conLine: "#86abd0", conName: "#a6c0da", bounds: "#86c49a",
       mw: "#9fb8d0", grid: "#92aec8", dsoName: "#93b3c8", starName: "#d9d2c0",
       reticle: "#7eb8d4", frame: "#aed0ed",
@@ -160,9 +164,12 @@
         "--faint": "#5a1a1a", "--accent": "#cc4444", "--accent-bright": "#e06666",
         "--accent-fill": "#2a0000", "--glass": "rgba(20,0,0,0.92)",
         "--switch-off": "#3a1010", "--switch-on": "#6a1a1a",
-        "--badge-bg": "#5a1a00", "--badge-fg": "#e0a070"
+        "--badge-bg": "#5a1a00", "--badge-fg": "#e0a070",
+        "--ss": "#e08a8a", "--ss-fill": "#4a1010", "--ss-edge": "#6a2020"
       },
       sky: "#0a0000", star: "#e0a0a0",
+      ss: "#e08a8a", ssCore: "#f0b0a0", ssTrack: "rgba(224,138,138,0.7)", ssHour: "#b06060",
+      moonDark: "#2a0a0a",
       conLine: "#b85d5d", conName: "#c87070", bounds: "#d69a5a",
       mw: "#aa6666", grid: "#b06868", dsoName: "#c07878", starName: "#d29a72",
       reticle: "#cc5555", frame: "#e06666",
@@ -375,8 +382,16 @@
     var st = {
       ra: TARGET.ra, dec: TARGET.dec, pa: norm(TARGET.pa),
       snap: targetSnap(),
-      name: TARGET.name, nameEdited: false
+      name: TARGET.name, nameEdited: false,
+      follow: "comet"                   // comet / asteroid framings: follow the body or the stars
     };
+    // Is the frame on a comet / asteroid (a map body, or the launched target
+    // when it is one)?
+    function onBody() {
+      if (!st.snap) return false;
+      if (st.snap.kind === "ss") return true;
+      return st.snap.kind === "target" && !!(Solar && Solar.body(TARGET.name));
+    }
     var drag = null, sending = false;
 
     function fieldName(ra, dec) {
@@ -588,6 +603,18 @@
         nameEl = el("cmp-name"), paEl = el("cmp-pa"), sendEl = el("cmp-send"),
         resetEl = el("cmp-reset"), msgEl = el("cmp-msg");
     var rigEl = el("cmp-rig"), rigLblEl = el("cmp-rig-lbl"), rigMenu = el("rigmenu");
+    var followEl = el("cmp-follow");
+    followEl.addEventListener("click", function (e) {
+      var f = e.target.closest("[data-f]"); if (!f) return;
+      st.follow = f.getAttribute("data-f") === "stars" ? "stars" : "comet";
+      clearMsg(); syncBar();
+      toast(st.follow === "stars" ? "Frame holds the star field — the " + bodyNoun() + " drifts through it"
+                                  : "Frame follows the " + bodyNoun() + " (NINA re-aims or Orbitals tracks it)");
+    });
+    function bodyNoun() {
+      var b = st.snap && Solar && Solar.body(st.snap.kind === "target" ? TARGET.name : st.snap.id);
+      return b && b.kind === "asteroid" ? "asteroid" : "comet";
+    }
     function syncRigChip() {
       rigLblEl.textContent = TARGET.rig || "Active rig";
       var ink = frameInk();
@@ -615,9 +642,14 @@
       if (document.activeElement !== nameEl) nameEl.value = st.name;
       var off = offsetArcmin();
       var offTxt = off >= 0.5 ? " · offset " + (off < 10 ? off.toFixed(1) : Math.round(off)) + "′" : "";
-      if (st.snap && st.snap.kind === "target" && !offTxt) { snapEl.textContent = "⌁ on target"; snapEl.className = "cchip ok"; }
-      else if (st.snap) { snapEl.textContent = "⌁ " + st.snap.id + offTxt; snapEl.className = "cchip ok"; }
+      if (st.snap && st.snap.kind === "target" && !offTxt) { snapEl.textContent = (onBody() ? "☄ " : "⌁ ") + "on target"; snapEl.className = "cchip ok"; }
+      else if (st.snap) { snapEl.textContent = (st.snap.kind === "ss" ? "☄ " : "⌁ ") + st.snap.id + offTxt; snapEl.className = "cchip ok"; }
       else { snapEl.textContent = "◌ custom field"; snapEl.className = "cchip warn"; }
+      var body = onBody();
+      followEl.style.display = body ? "inline-flex" : "none";
+      followEl.querySelectorAll("[data-f]").forEach(function (x) {
+        x.classList.toggle("on", x.getAttribute("data-f") === st.follow);
+      });
       var moved = st.snap === null || st.snap.kind !== "target" || off >= 0.5 ||
                   Math.round(st.pa) !== Math.round(norm(TARGET.pa));
       resetEl.style.visibility = moved ? "visible" : "hidden";
@@ -633,7 +665,7 @@
     });
     resetEl.addEventListener("click", function () {
       st.ra = TARGET.ra; st.dec = TARGET.dec; st.pa = norm(TARGET.pa);
-      st.snap = targetSnap(); st.name = TARGET.name; st.nameEdited = false;
+      st.snap = targetSnap(); st.name = TARGET.name; st.nameEdited = false; st.follow = "comet";
       clearMsg(); syncBar(); Labels.repaint();
     });
     // [ / ] nudge the PA (Shift = 10°) — handy for fine-tuning to a guide star.
@@ -668,9 +700,10 @@
         // The object the frame is on (with the map's position for it — the
         // frame may be offset), when the name still refers to it; the app
         // resolves it against its own catalog first.
-        object: (st.snap && name === st.snap.id) ? st.snap : null,
+        object: (st.snap && (name === st.snap.id || st.snap.kind === "ss")) ? st.snap : null,
         force: !!force
       };
+      if (onBody()) body.follow = st.follow;
       sending = true; sendEl.classList.add("busy"); sendEl.textContent = "Sending…";
       postTonight(body).then(function (res) {
         if (res.ok) {
@@ -703,14 +736,16 @@
       if (!enabled) { toast("No rig frame — pick a rig in the app, then reopen the sky map"); return; }
       st.ra = ra; st.dec = dec; st.snap = snap;
       st.name = snap ? snap.id : fieldName(ra, dec); st.nameEdited = false;
+      st.follow = "comet";
       flashUntil = performance.now() + 900;
       clearMsg(); syncBar(); Labels.repaint();
       setTimeout(Labels.repaint, 950);
       toast("Frame on " + st.name + " — drag or rotate it, then Send framing");
     }
     function frameOn(obj) {
-      if (!obj) return;
+      if (!obj || obj.kind === "planet") return;
       place(obj.ra, obj.dec, obj.kind === "target" ? targetSnap()
+        : obj.kind === "ss" ? { kind: "ss", id: obj.id, ra: obj.ra, dec: obj.dec }
         : { kind: "dso", id: obj.id, type: obj.type || "", dim: obj.dim || "", common: obj.common || "",
             ra: obj.ra, dec: obj.dec });
     }
@@ -1030,6 +1065,7 @@
       var ids = {};
       if (snapshot) snapshot.dsos.forEach(function (p) { ids[compactId(p.o.text)] = 1; });
       ids[compactId(TARGET.name)] = 1;
+      Solar.ids().forEach(function (k) { ids[k] = 1; });
       items.forEach(function (it) {
         var c = [raToLon(it.ra), it.dec];
         if (!Celestial.clip(c)) return;
@@ -1119,13 +1155,14 @@
     function open(obj) {
       cur = obj; data = null; err = ""; busy = false;
       el.style.display = "block";
-      render(); position(); load();
+      render(); position();
+      if (obj.kind !== "planet") load();
     }
     function close() { cur = null; el.style.display = "none"; Labels.repaint(); }
     function load() {
       var my = ++req;
       if (!TARGET.apiKey) { err = "standalone"; render(); position(); return; }
-      apiGet("/api/target", { ra: cur.ra, dec: cur.dec, id: cur.id, kind: cur.kind })
+      apiGet("/api/target", { ra: cur.ra, dec: cur.dec, id: cur.id, kind: cur.kind === "ss" ? "dso" : cur.kind })
         .then(function (r) {
           if (my !== req || !cur) return;
           if (r && r.ok) data = r; else err = (r && r.error) || "The app couldn't load this target.";
@@ -1190,8 +1227,23 @@
         '<path d="' + d + '" class="kcurve"/></svg>';
     }
 
+    function renderPlanet() {
+      var b = cur.info || {}, bits = [], when = [];
+      el.innerHTML = '<div class="khd"><span class="kid">' + escHtml(cur.id) + "</span>" +
+        '<span class="kx" data-act="close" title="Close (Esc)">✕</span></div>' +
+        '<div class="kdesc">' + escHtml(cur.detail || "") + "</div>" +
+        '<div class="kchips">' +
+        (b.up ? (b.rise ? '<span class="kchip">rises ' + b.rise + "</span>" : "") +
+                (b.peak ? '<span class="kchip ok">peak ' + b.peak + " · " + b.peak_alt + "°</span>" : "") +
+                (b.set ? '<span class="kchip">sets ' + b.set + "</span>" : "")
+              : '<span class="kchip bad">below the horizon all night</span>') + "</div>" +
+        '<div class="knote">Planets and the Moon are shown for reference — planetary imaging sessions ' +
+        "come in a later version.</div>";
+    }
+
     function render() {
       if (!cur) return;
+      if (cur.kind === "planet") return renderPlanet();
       var id = (data && data.id) || cur.id;
       var common = (data && data.common) || cur.common || "";
       var bits = [];
@@ -1228,7 +1280,10 @@
         chips += '<span class="kchip ' + mc + '" title="' + escHtml(data.moon.impact) + '">☾ ' +
                  data.moon.sep + "° · " + data.moon.illum + "%</span>";
       }
-      if (data) chips += data.in_catalog ? '<span class="kchip">In app catalog</span>'
+      if (data && data.ss) {
+        chips += '<span class="kchip warn" title="Drawn at the middle of tonight\'s dark; the dotted track shows the night">☄ ' +
+                 (+data.ss.rate).toFixed(1) + "″/min</span>";
+      } else if (data) chips += data.in_catalog ? '<span class="kchip">In app catalog</span>'
                                          : '<span class="kchip" title="Not in the app\'s catalog — added as a custom target with this name and position">Custom target</span>';
       var mine = data ? data.planned.filter(function (p) { return p.same_rig && p.filter_mode === data.rig_filter; }) : [];
       var other = data ? data.planned.filter(function (p) { return !p.same_rig; }) : [];
@@ -1251,8 +1306,10 @@
       var id = cur.kind === "target" ? TARGET.name : cur.id;
       postTonight({ name: id, ra: cur.ra, dec: cur.dec, pa: 0,
                     object: cur.kind === "target" ? { kind: "target", id: TARGET.name, ra: TARGET.ra, dec: TARGET.dec }
+                          : cur.kind === "ss" ? { kind: "ss", id: cur.id, ra: cur.ra, dec: cur.dec }
                           : { kind: "dso", id: cur.id, type: cur.type || "", dim: cur.dim || "", common: cur.common || "",
                               ra: cur.ra, dec: cur.dec },
+                    follow: "comet",
                     force: !!force })
         .then(function (res) {
           busy = false;
@@ -1291,7 +1348,7 @@
       var h = "";
       if (o) {
         h += '<div data-act="card">ⓘ ' + escHtml(o.id) + "</div>" +
-             '<div data-act="frameobj">⌖ Frame ' + escHtml(o.id) + "</div>";
+             (o.kind === "planet" ? "" : '<div data-act="frameobj">⌖ Frame ' + escHtml(o.id) + "</div>");
       }
       h += '<div data-act="spot">⌖ Frame this spot</div>';
       h += Labels.isPinned() ? '<div data-act="unpin">◎ Release the lens</div>'
@@ -1321,6 +1378,246 @@
     window.addEventListener("mousedown", function (e) { if (!el.contains(e.target)) close(); }, true);
     window.addEventListener("keydown", function (e) { if (e.key === "Escape") close(); });
     return { close: close };
+  })();
+
+  /* ---------- 6e. Solar system ----------------------------------- *
+   * Tonight's Moon, planets, comets and asteroids from the app's /api/solar,
+   * all at the middle of tonight's dark (the app's planning time), with
+   * each small body's track across the dark.  Drawn on the label overlay
+   * (under the frame and labels); their names go through the label engine.
+   * Planets and the Moon are reference only (info card, no framing).     */
+  var Solar = (function () {
+    var data = null, err = "", hits = [], lbls = [], byKey = {}, inView = {};
+    var on = { planets: true, comets: true, asteroids: true, tracks: true }, cmag = 12;
+    var sp = PREFS.solar || {};
+    for (var k in on) if (typeof sp[k] === "boolean") on[k] = sp[k];
+    if (isFinite(parseFloat(sp.cmag))) cmag = parseFloat(sp.cmag);
+    var magEl = document.getElementById("ss-mag"), magLblEl = document.getElementById("ss-mag-lbl");
+    var noteEl = document.getElementById("ss-note");
+
+    function refresh() {
+      apiGet("/api/solar").then(function (r) {
+        if (!r || !r.ok) { err = (r && r.error) || "No solar system data."; data = null; }
+        else { err = ""; data = r; }
+        byKey = {};
+        if (data) data.small.forEach(function (b) { byKey[compactId(b.id)] = b; });
+        syncPanel(); Labels.repaint(); Composer.refresh();
+      }).catch(function () {
+        if (!TARGET.apiKey) { err = "Open the sky map from the app to see tonight's planets and comets."; syncPanel(); }
+      });
+    }
+    setInterval(function () { if (!document.hidden) refresh(); }, 10 * 60 * 1000);
+
+    function shown(b) {
+      if (b.kind === "planet" || b.kind === "moon") return on.planets;
+      if (b.mag > cmag) return false;
+      return b.kind === "comet" ? on.comets : on.asteroids;
+    }
+    // Night: every solar color becomes a red of the same brightness (no
+    // blue / green light at the eyepiece); day: the color as given.
+    function ink(hex) {
+      if (themeName !== "night") return hex;
+      var m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "")); if (!m) return hex;
+      var n = parseInt(m[1], 16), lum = 0.3 * (n >> 16) + 0.59 * ((n >> 8) & 255) + 0.11 * (n & 255);
+      return "rgb(" + Math.round(70 + lum * 0.65) + "," + Math.round(lum * 0.22) + "," + Math.round(lum * 0.18) + ")";
+    }
+    function proj(lon, lat) {
+      var c = [lon, lat];
+      if (!Celestial.clip(c)) return null;
+      return Celestial.mapProjection(c);
+    }
+    function projRa(ra, dec) { return proj(raToLon(ra), dec); }
+    // Screen direction (radians) of a position angle at a sky point.
+    function screenAngle(ra, dec, pa, p0) {
+      var e = frameOffset(ra, dec, pa, 0, 0.2), p = proj(e[0], e[1]);
+      return p ? Math.atan2(p[1] - p0[1], p[0] - p0[0]) : null;
+    }
+    function pxPerDeg() { return mapWrap.clientWidth / Math.max(fieldDeg(), 0.01); }
+
+    function drawTrack(ctx, b, W, H) {
+      var pts = [];
+      b.track.forEach(function (t) { var p = projRa(t.ra, t.dec); pts.push(p ? { x: p[0], y: p[1], t: t } : null); });
+      if (pts.filter(Boolean).length < 2) return;
+      ctx.save();
+      ctx.strokeStyle = T.ssTrack; ctx.lineWidth = 1.3; ctx.setLineDash([2, 4]);
+      ctx.beginPath();
+      var started = false;
+      pts.forEach(function (p) {
+        if (!p) { started = false; return; }
+        if (started) ctx.lineTo(p.x, p.y); else { ctx.moveTo(p.x, p.y); started = true; }
+      });
+      ctx.stroke(); ctx.setLineDash([]);
+      // hour ticks (perpendicular to the track) and sparse hour labels
+      var lastLbl = null;
+      ctx.font = "9px Helvetica, Arial, sans-serif"; ctx.textBaseline = "middle";
+      for (var i = 0; i < pts.length; i++) {
+        var p = pts[i]; if (!p || !p.t.hour) continue;
+        var a = pts[i - 1] || p, c = pts[i + 1] || p;
+        var dx = c.x - a.x, dy = c.y - a.y, L = Math.hypot(dx, dy) || 1;
+        var nx = -dy / L, ny = dx / L;
+        ctx.strokeStyle = T.ssTrack; ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.moveTo(p.x - nx * 4, p.y - ny * 4); ctx.lineTo(p.x + nx * 4, p.y + ny * 4); ctx.stroke();
+        if (p.x < 0 || p.y < 0 || p.x > W || p.y > H) continue;
+        if (lastLbl && Math.hypot(p.x - lastLbl.x, p.y - lastLbl.y) < 34) continue;
+        var txt = p.t.t.slice(0, 2) + "h", tx = p.x + nx * 7, ty = p.y + ny * 7;
+        ctx.textAlign = nx >= 0 ? "left" : "right";
+        ctx.lineJoin = "round"; ctx.lineWidth = 3; ctx.strokeStyle = T.sky; ctx.strokeText(txt, tx, ty);
+        ctx.fillStyle = T.ssHour; ctx.fillText(txt, tx, ty);
+        lastLbl = p;
+      }
+      ctx.restore();
+    }
+
+    function drawComet(ctx, b, p) {
+      var ppd = pxPerDeg();
+      var rc = Math.max(3.5, Math.min(40, (b.coma || 0) / 60 * ppd / 2));
+      var col = ink(T.ss);
+      if (b.tail_pa != null) {
+        var a = screenAngle(b.ra, b.dec, b.tail_pa, p);
+        if (a != null) {
+          var len = Math.max(18, rc * 4), ex = p[0] + Math.cos(a) * len, ey = p[1] + Math.sin(a) * len;
+          var g = ctx.createLinearGradient(p[0], p[1], ex, ey);
+          g.addColorStop(0, rgba(col, 0.55)); g.addColorStop(1, rgba(col, 0));
+          var wx = -Math.sin(a) * rc * 0.9, wy = Math.cos(a) * rc * 0.9;
+          ctx.fillStyle = g; ctx.beginPath();
+          ctx.moveTo(p[0] + wx, p[1] + wy); ctx.lineTo(ex + wx * 1.8, ey + wy * 1.8);
+          ctx.lineTo(ex - wx * 1.8, ey - wy * 1.8); ctx.lineTo(p[0] - wx, p[1] - wy); ctx.closePath(); ctx.fill();
+        }
+      }
+      var rg = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], rc * 1.6);
+      rg.addColorStop(0, rgba(ink(T.ssCore), 0.95)); rg.addColorStop(0.35, rgba(col, 0.55)); rg.addColorStop(1, rgba(col, 0));
+      ctx.fillStyle = rg; ctx.beginPath(); ctx.arc(p[0], p[1], rc * 1.6, 0, 2 * Math.PI); ctx.fill();
+      ctx.fillStyle = ink(T.ssCore); ctx.beginPath(); ctx.arc(p[0], p[1], 1.8, 0, 2 * Math.PI); ctx.fill();
+      return rc;
+    }
+    function drawAsteroid(ctx, b, p) {
+      var r = 4;
+      ctx.fillStyle = ink(T.ss); ctx.strokeStyle = T.sky; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(p[0], p[1] - r); ctx.lineTo(p[0] + r, p[1]); ctx.lineTo(p[0], p[1] + r);
+      ctx.lineTo(p[0] - r, p[1]); ctx.closePath(); ctx.fill(); ctx.stroke();
+      return r;
+    }
+    function drawPlanet(ctx, b, p) {
+      var ppd = pxPerDeg(), col = ink(b.color);
+      var r = Math.max((b.diam || 0) / 3600 * ppd / 2, Math.max(2.5, Math.min(7, 5.5 - 0.7 * (b.mag == null ? 0 : b.mag))));
+      if (b.id === "Saturn") {
+        ctx.strokeStyle = rgba(col, 0.8); ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.ellipse(p[0], p[1], r * 2.1, r * 0.75, -0.35, 0, 2 * Math.PI); ctx.stroke();
+      }
+      ctx.fillStyle = col; ctx.strokeStyle = T.sky; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+      return r;
+    }
+    function drawMoon(ctx, b, p) {
+      var ppd = pxPerDeg(), r = Math.max(8, Math.min(120, (b.diam || 1865) / 3600 * ppd / 2));
+      var k = Math.max(0, Math.min(1, b.illum || 0));
+      ctx.fillStyle = T.moonDark; ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, 2 * Math.PI); ctx.fill();
+      var a = screenAngle(b.ra, b.dec, b.limb_pa, p);
+      if (a == null) a = 0;
+      ctx.save(); ctx.translate(p[0], p[1]); ctx.rotate(a);
+      ctx.fillStyle = ink(b.color); ctx.beginPath();
+      var i, th;
+      for (i = 0; i <= 32; i++) { th = -Math.PI / 2 + Math.PI * i / 32; ctx.lineTo(r * Math.cos(th), r * Math.sin(th)); }
+      for (i = 32; i >= 0; i--) { th = -Math.PI / 2 + Math.PI * i / 32; ctx.lineTo(r * (1 - 2 * k) * Math.cos(th), r * Math.sin(th)); }
+      ctx.closePath(); ctx.fill(); ctx.restore();
+      ctx.strokeStyle = rgba(ink(b.color), 0.5); ctx.lineWidth = 0.8;
+      ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, 2 * Math.PI); ctx.stroke();
+      return r;
+    }
+
+    function fmtMag(m) { return m == null ? "" : (m < 0 ? "−" : "") + Math.abs(m).toFixed(1); }
+    function detailOf(b) {
+      if (b.kind === "moon") return "Moon · " + Math.round(b.illum * 100) + "% lit";
+      if (b.kind === "planet") return "Planet · mag " + fmtMag(b.mag) + " · " + Math.round(b.diam) + "″";
+      return (b.kind === "comet" ? "Comet" : "Asteroid") + " · mag " + fmtMag(b.mag) + " · " +
+             b.rate.toFixed(1) + "″/min" + (b.kind === "comet" && b.coma ? " · coma ~" + Math.round(b.coma) + "′" : "");
+    }
+
+    // Draw everything (called by the label engine's paint, under the frame).
+    function draw(ctx, W, H) {
+      hits = []; lbls = []; inView = { planets: 0, comets: 0, asteroids: 0 };
+      if (!data) return;
+      ctx.save(); ctx.globalAlpha = 1;
+      var small = data.small.filter(shown);
+      if (on.tracks) small.forEach(function (b) { drawTrack(ctx, b, W, H); });
+      var all = small.concat(data.planets.filter(shown));
+      all.forEach(function (b) {
+        var p = projRa(b.ra, b.dec);
+        if (!p || p[0] < -60 || p[1] < -60 || p[0] > W + 60 || p[1] > H + 60) return;
+        var vis = p[0] >= 0 && p[1] >= 0 && p[0] <= W && p[1] <= H;
+        if (vis) inView[b.kind === "moon" || b.kind === "planet" ? "planets" : b.kind === "comet" ? "comets" : "asteroids"]++;
+        ctx.globalAlpha = (b.kind === "planet" || b.kind === "moon") && !b.up ? 0.45 : 1;
+        var r = b.kind === "comet" ? drawComet(ctx, b, p) : b.kind === "asteroid" ? drawAsteroid(ctx, b, p)
+              : b.kind === "moon" ? drawMoon(ctx, b, p) : drawPlanet(ctx, b, p);
+        ctx.globalAlpha = 1;
+        var planet = b.kind === "planet" || b.kind === "moon";
+        var obj = planet ? { kind: "planet", id: b.id, ra: b.ra, dec: b.dec, detail: detailOf(b), info: b }
+                         : { kind: "ss", id: b.id, ra: b.ra, dec: b.dec, detail: detailOf(b), common: "" };
+        hits.push({ x: p[0], y: p[1], r: Math.max(r, 7), obj: obj });
+        var text = b.kind === "moon" ? "Moon " + Math.round(b.illum * 100) + "%"
+                 : planet ? b.id + " " + fmtMag(b.mag)
+                 : (b.kind === "comet" ? "☄ " : "") + b.id;
+        var planned = !planet && !!Plan.match(b.id, -9999, -9999);
+        lbls.push({ planned: planned, x: p[0], y: p[1],
+                    o: { k: "ss" + b.id, kind: "ss", text: text, r: Math.min(r, 24) + 1,
+                         color: planet ? ink(b.color) : ink(T.ss), mag: planet ? -9 : b.mag } });
+      });
+      ctx.restore();
+      syncCounts();
+    }
+
+    function hit(at) {
+      var best = null, bd = 1e9;
+      hits.forEach(function (h) {
+        var d = Math.hypot(h.x - at.x, h.y - at.y);
+        if (d <= h.r + 3 && d < bd) { bd = d; best = h; }
+      });
+      return best ? best.obj : null;
+    }
+
+    // ── Layers panel ──
+    var rows = document.querySelectorAll("[data-ss]"), cnts = {};
+    document.querySelectorAll("[data-sscnt]").forEach(function (e) { cnts[e.getAttribute("data-sscnt")] = e; });
+    var lastCnt = "";
+    function syncCounts() {
+      var key = JSON.stringify(inView);
+      if (key === lastCnt) return;
+      lastCnt = key;
+      for (var g in cnts) cnts[g].textContent = data ? inView[g] : "–";
+    }
+    function syncPanel() {
+      rows.forEach(function (r) {
+        var k = r.getAttribute("data-ss");
+        r.classList.toggle("on", !!on[k]); r.classList.toggle("off", !on[k]);
+      });
+      magEl.value = cmag; magLblEl.textContent = cmag % 1 ? cmag.toFixed(1) : String(cmag);
+      var hidden = data ? data.small.filter(function (b) { return b.mag > cmag; }).length : 0;
+      noteEl.textContent = err ? err
+        : data ? "Drawn at " + data.mid + ", the middle of tonight's dark (" + data.dark[0] + "–" + data.dark[1] + ")" +
+                 (hidden ? " · " + hidden + " fainter hidden" : "")
+        : "";
+    }
+    rows.forEach(function (r) {
+      r.addEventListener("click", function () {
+        var k = r.getAttribute("data-ss"); on[k] = !on[k];
+        syncPanel(); Labels.repaint(); savePrefs();
+      });
+    });
+    magEl.addEventListener("input", function () {
+      cmag = parseFloat(magEl.value); syncPanel(); Labels.repaint();
+    });
+    magEl.addEventListener("change", savePrefs);
+    syncPanel();
+
+    return {
+      refresh: refresh, draw: draw, hit: hit,
+      labels: function () { return lbls; },
+      ids: function () { return Object.keys(byKey); },
+      has: function (key) { return !!byKey[key]; },
+      body: function (id) { return byKey[compactId(id)] || null; },
+      getPrefs: function () { return { planets: on.planets, comets: on.comets, asteroids: on.asteroids,
+                                       tracks: on.tracks, cmag: cmag }; }
+    };
   })();
 
   /* ---------- 7b. Label engine + callout lens -------------------- *
@@ -1624,6 +1921,7 @@
     function rank(p) {
       if (p.target) return -999;
       if (p.planned) return -500;
+      if (p.o.kind === "ss") return -450 + (p.o.mag || 0) * 0.01;
       return p.o.kind === "dso" ? p.o.eff - 1.5 : p.o.mag;
     }
 
@@ -1639,6 +1937,7 @@
       ctx.clearRect(0, 0, W, H);
       Card.position();                          // card follows its object (and is a no-label zone)
       Plan.prep(s); Plan.draw(ctx);             // planned targets' ghost frames
+      Solar.draw(ctx, W, H);                    // planets, Moon, comets + tracks
       Composer.draw(ctx);                       // FOV frame sits under every label
       ctx.textBaseline = "top"; ctx.textAlign = "left"; ctx.globalAlpha = 1;
       fading = false;
@@ -1728,8 +2027,9 @@
         var m = Plan.match(p.o.text, p.x, p.y);
         if (m && !matched[m.key]) { p.planned = true; matched[m.key] = 1; list.push(p); }
       });
+      Solar.labels().forEach(function (p) { list.push(p); });   // solar bodies label themselves
       Plan.points().forEach(function (m) {
-        if (matched[m.key] || compactId(m.it.id) === compactId(TARGET.name)) return;
+        if (matched[m.key] || compactId(m.it.id) === compactId(TARGET.name) || Solar.has(m.key)) return;
         list.push({ planned: true, x: m.x, y: m.y,
                     o: { k: "p" + m.key, kind: "plan", text: m.it.id } });
       });
@@ -1738,7 +2038,7 @@
       list.forEach(function (p) {
         var o = p.o, font = o.kind === "star" ? FONT.star : FONT.dso;
         var text = p.planned ? "✓ " + o.text : o.text;
-        var w = tw(font, text), h = 11, r = o.kind === "star" ? 3 : 5;
+        var w = tw(font, text), h = 11, r = o.kind === "star" ? 3 : o.kind === "ss" ? o.r : 5;
         var slots = [[r + 2, -r - h], [r + 2, r], [-r - 2 - w, -r - h], [-r - 2 - w, r]];
         var start = lastSlot[o.k] || 0;
         for (var n = 0; n < 4; n++) {
@@ -1747,7 +2047,7 @@
           if (!free(b)) continue;
           boxes.push(b); lastSlot[o.k] = si; placed[o.k] = 1;
           haloText(text, b[0], b[1], font,
-                   p.planned ? T.planned : o.kind === "star" ? T.starName : T.dsoName,
+                   p.planned ? T.planned : o.color ? o.color : o.kind === "star" ? T.starName : T.dsoName,
                    alphaFor(o.k, now));
           break;
         }
@@ -1896,6 +2196,8 @@
       var s = snap; if (!s) return null;
       if (s.target && Math.hypot(s.target[0] - at.x, s.target[1] - at.y) < 12)
         return asObj({ target: true });
+      var so = Solar.hit(at);
+      if (so) return so;
       var best = null, bd = 9;
       s.dsos.forEach(function (p) {
         if (!DSO_ON[p.o.group]) return;
@@ -2149,6 +2451,8 @@
     if (settled || Date.now() - t0 > 4000) {
       show(false);
       Plan.refresh();             // ✓ markers for what's already in Tonight's Plan
+      Solar.refresh();            // tonight's planets, Moon, comets and asteroids
+      window.__skymap = { Solar: Solar, Composer: Composer, Card: Card, Labels: Labels };   // diagnostics / tests
       var waited = Date.now() - t0;
       setTimeout(function () {    // one summary line per open, for skymap.log
         var sel = function (c) { try { return Celestial.container.selectAll("." + c).size(); } catch (e) { return -1; } };

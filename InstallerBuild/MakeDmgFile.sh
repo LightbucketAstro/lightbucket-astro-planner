@@ -12,13 +12,18 @@
 #     brew install create-dmg
 #
 # Output:
-#     installer/LightbucketAstroPlanner-2.4.0.dmg
+#     installer/LightbucketAstroPlanner-<version>.dmg
+#     (the version is read from __version__ in ../AstroPlanner.py)
 #
 
 set -e
 
 APP_NAME="Lightbucket Astro Planner"
-APP_VERSION="2.4.0"
+APP_VERSION="$(sed -n 's/^__version__[[:space:]]*=[[:space:]]*["'"'"']\([^"'"'"']*\)["'"'"'].*/\1/p' ../AstroPlanner.py | head -n 1)"
+if [ -z "${APP_VERSION}" ]; then
+    echo "ERROR: couldn't read __version__ from ../AstroPlanner.py"
+    exit 1
+fi
 APP_PATH="dist/${APP_NAME}.app"
 OUTPUT_DIR="installer"
 DMG_NAME="LightbucketAstroPlanner-${APP_VERSION}.dmg"
