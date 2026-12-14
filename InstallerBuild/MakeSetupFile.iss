@@ -1,5 +1,5 @@
 ; Keep AppVer in step with __version__ in AstroPlanner.py.
-#define AppVer "2.5.0"
+#define AppVer "2.5.1"
 
 [Setup]
 AppName=Lightbucket Astro Planner

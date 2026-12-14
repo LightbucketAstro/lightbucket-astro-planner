@@ -57,7 +57,7 @@ from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
 from PIL import Image, ImageTk
 
-__version__ = "2.5.0"
+__version__ = "2.5.1"
 
 # ── Update checking (GitHub Releases) ──────────────────────────────────────
 # The app is distributed solely through GitHub Releases, so the public,
@@ -1923,7 +1923,8 @@ def _tonight_inputs(ra_deg, dec_deg, lat_deg, lon_deg, min_alt, dark_range):
     sep = math.degrees(math.acos(max(-1.0, min(1.0, cos_d))))
     win_jd = ((steps.jds[up_idx[0]], steps.jds[up_idx[-1]] + step_jd) if up_idx else None)
     return {"dark_h": dark_h, "moonfree_h": free_h, "sep": sep, "illum": illum,
-            "peak": peak, "peak_jd": steps.jds[k_peak], "win_jd": win_jd}
+            "peak": peak, "peak_jd": steps.jds[k_peak], "win_jd": win_jd,
+            "dusk_jd": steps.jds[0], "up_at_dusk": bool(up_idx) and up_idx[0] == 0}
 
 
 TONIGHT_WEIGHTS = {"dark": 0.35, "moon": 0.25, "alt": 0.20, "fit": 0.20}
@@ -5710,16 +5711,30 @@ class AstroApp:
             return
         del self._grid_touched[target_id]
 
-    _GRID_SORTS = (("best", "★ Best tonight"), ("alt", "Altitude"), ("transit", "Transit"))
+    _GRID_SORTS = (("best", "★ Best tonight"), ("alt", "Altitude"), ("transit", "Transit"),
+                   ("rise", "Rise"))
 
     def _grid_sort_mode(self):
-        """The search list's sort: "best" (tonight score), "alt" or "transit"."""
+        """The search list's sort: "best" (tonight score), "alt", "transit" or "rise"."""
         m = self.data.get("settings", {}).get("grid_sort", "best")
         return m if m in dict(self._GRID_SORTS) else "best"
 
     def _grid_sort_desc(self):
         return {"best": "tonight score", "alt": "peak altitude",
-                "transit": "peak time"}[self._grid_sort_mode()]
+                "transit": "peak time", "rise": "rise time"}[self._grid_sort_mode()]
+
+    def _grid_rise_key(self, tid, scores):
+        """Rise sort: up at dusk first (soonest to set on top), then rising
+        tonight (earliest first), then never above the minimum altitude.
+        Ties keep the tonight-score order."""
+        i = (getattr(self, "_grid_inputs", {}) or {}).get(tid) or {}
+        win = i.get("win_jd")
+        tie = -(scores.get(tid) or (0,))[0]
+        if not win:
+            return (2, 0.0, tie)
+        if i.get("up_at_dusk"):
+            return (0, win[1], tie)
+        return (1, win[0], tie)
 
     def _set_grid_sort(self, mode):
         """Sort control clicked: remember it and re-render (no rescan)."""
@@ -5899,6 +5914,8 @@ class AstroApp:
         elif mode == "transit":
             inp = getattr(self, "_grid_inputs", {}) or {}
             others.sort(key=lambda tup: ((inp.get(tup[0]["id"]) or {}).get("peak_jd", 9e9), -tup[1]))
+        elif mode == "rise":
+            others.sort(key=lambda tup: self._grid_rise_key(tup[0]["id"], scores))
         # "alt": the scan's own peak-altitude order
         budget = max(0, GRID_CARD_CAP - len(pinned))
         ordered = pinned + others[:budget]
@@ -6095,6 +6112,10 @@ class AstroApp:
                 "Tonight score for the active rig: dark time 35%,\n"
                 "Moon 25%, altitude 20%, framing 20%.\nHover a row's ring for the breakdown.")
         ToolTip(self._grid_sort_segs["transit"], "Earliest peak first")
+        ToolTip(self._grid_sort_segs["rise"],
+                "Up at dusk first (soonest to set on top),\n"
+                "then targets rising tonight, earliest first.\n"
+                "Rise = clearing your minimum altitude in the dark.")
         self._update_grid_sort_seg()
         hint_line = tk.Frame(parent, bg=_hint_bg)
         hint_line.pack(fill="x", pady=(0, 6))
