@@ -1167,6 +1167,11 @@ Profile** once (see below).
   over at sunrise instead of noon in live mode; typing in the narrowband
   bandwidth box after picking a NINA profile works on Windows.
 
+New in 2.5.1, nothing needs migrating — your equipment, sessions and plans
+carry over as they are.
+- ** only one change - Tonight's plan search results are now sortable by
+  rise time.
+  
 ---
 
 ## Reporting Bugs
