@@ -1169,7 +1169,7 @@ Profile** once (see below).
 
 New in 2.5.1, nothing needs migrating — your equipment, sessions and plans
 carry over as they are.
-- ** only one change - Tonight's plan search results are now sortable by
+- **Only one change** - Tonight's plan search results are now sortable by
   rise time.
   
 ---
